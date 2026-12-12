@@ -1,0 +1,30 @@
+<resources>
+    <string name="app_name">复制进化 MIUIX</string>
+    <string name="notification_capture_title">正在捕获屏幕内容</string>
+    <string name="notification_channel_name">屏幕捕获</string>
+    <string name="settings_title">复制进化</string>
+    <string name="settings_body">为「搜索进化 MIUIX」及原版搜索进化提供低功耗外置离线 OCR（PP-OCRv6 + 独立 :ocr 进程，闲置 10 秒自动结束）。</string>
+    <string name="settings_ocr_model">识别模型</string>
+    <string name="settings_ocr_model_lite">轻量 · PP-OCRv6 Tiny（默认）</string>
+    <string name="settings_ocr_model_standard">标准 · PP-OCRv6 Small</string>
+    <string name="settings_ocr_model_lite_summary">体积更小、加载更快、内存占用显著更低，日常屏幕取词推荐。</string>
+    <string name="settings_ocr_model_standard_summary">字符集更全，适合复杂排版与生僻字场景。</string>
+    <string name="settings_ocr_model_standard_missing">当前安装包为 Tiny 轻量版，未打包 Small 模型（如需请安装 Tiny+Small 完整版）。</string>
+    <string name="settings_ocr_mode">识别模式</string>
+    <string name="settings_ocr_mode_normal">普通（1600px · 4线程，均衡推荐）</string>
+    <string name="settings_ocr_mode_fast">快速（1280px · 6线程，页面菜单更快）</string>
+    <string name="settings_ocr_mode_document">文档（1920px · 保留长中文行与小字）</string>
+    <string name="settings_experimental_speed">实验性 NNAPI FP16 加速</string>
+    <string name="settings_experimental_speed_summary">默认关闭以防部分芯片动态张量溢出并降低待机功耗；开启后仅在下次 :ocr 启动时生效。</string>
+    <string name="settings_file_logging">输出诊断日志到 Downloads</string>
+    <string name="settings_file_logging_summary">默认关闭以减少后台磁盘写入与耗电；仅调试时开启。</string>
+    <string name="settings_applies_next_ocr">已保存，将在下次识别时生效</string>
+    <string name="settings_file_logging_on">诊断日志已开启</string>
+    <string name="settings_file_logging_off">诊断日志已关闭</string>
+    <string name="settings_run_ocr">立即截屏识别</string>
+    <string name="settings_release_ocr">释放 :ocr 进程</string>
+    <string name="toast_no_text">未识别到文字</string>
+    <string name="toast_search_evo_missing">未安装搜索进化或搜索进化 MIUIX</string>
+    <string name="toast_capture_failed">屏幕捕获失败</string>
+    <string name="toast_ocr_failed">识别失败</string>
+</resources>

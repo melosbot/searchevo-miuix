@@ -1,0 +1,385 @@
+package com.jwg.copyevo
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.jwg.copyevo.logging.FileLog
+import com.jwg.copyevo.ocr.PaddleOcrEngine
+import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.SnackbarDuration
+import top.yukonga.miuix.kmp.basic.SnackbarHost
+import top.yukonga.miuix.kmp.basic.SnackbarHostState
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
+import top.yukonga.miuix.kmp.preference.RadioButtonPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.theme.ColorSchemeMode
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.ThemeController
+import top.yukonga.miuix.kmp.utils.overScrollVertical
+import top.yukonga.miuix.kmp.utils.scrollEndHaptic
+
+class SettingsActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        setContent {
+            val prefs by AppSettings.stateFlow(applicationContext).collectAsStateWithLifecycle()
+            val workerActive by PaddleOcrEngine.workerActive.collectAsStateWithLifecycle()
+
+            CopyEvoMiuixTheme(themeMode = prefs.themeMode) {
+                CopyEvoSettingsScreen(
+                    prefs = prefs,
+                    workerActive = workerActive,
+                    onRunOcr = {
+                        startActivity(
+                            Intent("com.jwg.copyevo.action.OCR")
+                                .setPackage(packageName)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+@Composable
+private fun CopyEvoMiuixTheme(
+    themeMode: CopyEvoThemeMode,
+    content: @Composable () -> Unit,
+) {
+    val colorSchemeMode = when (themeMode) {
+        CopyEvoThemeMode.SYSTEM -> ColorSchemeMode.System
+        CopyEvoThemeMode.LIGHT -> ColorSchemeMode.Light
+        CopyEvoThemeMode.DARK -> ColorSchemeMode.Dark
+        CopyEvoThemeMode.MONET_SYSTEM -> ColorSchemeMode.MonetSystem
+    }
+    val systemDark = isSystemInDarkTheme()
+    val isDark = when (themeMode) {
+        CopyEvoThemeMode.LIGHT -> false
+        CopyEvoThemeMode.DARK -> true
+        CopyEvoThemeMode.SYSTEM, CopyEvoThemeMode.MONET_SYSTEM -> systemDark
+    }
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = view.context.findActivity()?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !isDark
+            controller.isAppearanceLightNavigationBars = !isDark
+        }
+    }
+    val controller = remember(colorSchemeMode) { ThemeController(colorSchemeMode = colorSchemeMode) }
+    MiuixTheme(controller = controller, content = content)
+}
+
+@Composable
+private fun CopyEvoSettingsScreen(
+    prefs: CopyEvoPrefsSnapshot,
+    workerActive: Boolean,
+    onRunOcr: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scrollBehavior = MiuixScrollBehavior()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val nextOcrNotice = stringResource(R.string.settings_applies_next_ocr)
+    val logOnNotice = stringResource(R.string.settings_file_logging_on)
+    val logOffNotice = stringResource(R.string.settings_file_logging_off)
+
+    fun showNotice(message: String) {
+        scope.launch {
+            snackbarHostState.newestSnackbarData()?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = message,
+                duration = SnackbarDuration.Short,
+            )
+        }
+    }
+
+    val hostSummary = remember(context) {
+        val hosts = buildList {
+            if (isPackageInstalled(context, "com.searchevo.miuix")) add("搜索进化 MIUIX")
+            if (isPackageInstalled(context, "com.jwg.searchEVO")) add("原版搜索进化")
+        }
+        if (hosts.isEmpty()) "未检测到宿主应用（请安装搜索进化 MIUIX）" else hosts.joinToString(" · ")
+    }
+
+    val modeItems = remember {
+        listOf(
+            "普通（1600px · 4线程）",
+            "快速（1280px · 6线程）",
+            "文档（1920px · 长行优化）",
+        )
+    }
+    val themeItems = remember { CopyEvoThemeMode.entries.map { it.label } }
+
+    val modelLabel = if (prefs.modelProfile == OcrModelProfile.LITE) {
+        "PP-OCRv6 Tiny"
+    } else {
+        "PP-OCRv6 Small"
+    }
+    val modeLabel = when (prefs.ocrMode) {
+        OcrMode.NORMAL -> "普通"
+        OcrMode.FAST -> "快速"
+        OcrMode.DOCUMENT -> "文档"
+    }
+    val workerStatusText = if (workerActive) {
+        "待命中（10 秒闲置后自动终止）"
+    } else {
+        "未驻留（零后台功耗）"
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = stringResource(R.string.settings_title),
+                scrollBehavior = scrollBehavior,
+            )
+        },
+        snackbarHost = {
+            SnackbarHost(state = snackbarHostState)
+        },
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .scrollEndHaptic()
+                .overScrollVertical(onOffsetChanged = { scrollBehavior.state.overscrollOffset = it })
+                .nestedScroll(scrollBehavior.nestedScrollConnection),
+            overscrollEffect = null,
+            contentPadding = innerPadding,
+        ) {
+            item(key = "overview_card") {
+                Spacer(modifier = Modifier.height(8.dp))
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    insideMargin = PaddingValues(16.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = BuildConfig.OCR_PACK_LABEL,
+                            style = MiuixTheme.textStyles.headline2,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_body),
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        Text(
+                            text = "当前配置：$modelLabel · $modeLabel\n" +
+                                "进程状态：$workerStatusText\n" +
+                                "接入宿主：$hostSummary",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceSecondary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            TextButton(
+                                text = stringResource(R.string.settings_run_ocr),
+                                onClick = onRunOcr,
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                text = stringResource(R.string.settings_release_ocr),
+                                enabled = workerActive,
+                                onClick = {
+                                    scope.launch {
+                                        PaddleOcrEngine.releaseNow()
+                                        showNotice("已终止 :ocr 子进程并释放全部模型内存")
+                                    }
+                                },
+                                colors = ButtonDefaults.textButtonColors(),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "model_title") {
+                SmallTitle(text = stringResource(R.string.settings_ocr_model))
+            }
+            item(key = "model_card") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                ) {
+                    RadioButtonPreference(
+                        title = stringResource(R.string.settings_ocr_model_lite),
+                        summary = stringResource(R.string.settings_ocr_model_lite_summary),
+                        selected = prefs.modelProfile == OcrModelProfile.LITE,
+                        onClick = {
+                            if (prefs.modelProfile != OcrModelProfile.LITE) {
+                                AppSettings.setOcrModelProfile(context, OcrModelProfile.LITE)
+                                FileLog.i("settings", "OCR model profile set to LITE")
+                                showNotice(nextOcrNotice)
+                            }
+                        },
+                    )
+                    RadioButtonPreference(
+                        title = stringResource(R.string.settings_ocr_model_standard),
+                        summary = if (BuildConfig.HAS_SMALL_MODEL) {
+                            stringResource(R.string.settings_ocr_model_standard_summary)
+                        } else {
+                            stringResource(R.string.settings_ocr_model_standard_missing)
+                        },
+                        selected = prefs.modelProfile == OcrModelProfile.STANDARD,
+                        enabled = BuildConfig.HAS_SMALL_MODEL,
+                        onClick = {
+                            if (BuildConfig.HAS_SMALL_MODEL && prefs.modelProfile != OcrModelProfile.STANDARD) {
+                                AppSettings.setOcrModelProfile(context, OcrModelProfile.STANDARD)
+                                FileLog.i("settings", "OCR model profile set to STANDARD")
+                                showNotice(nextOcrNotice)
+                            }
+                        },
+                    )
+                }
+            }
+
+            item(key = "mode_title") {
+                SmallTitle(text = "识别模式与加速")
+            }
+            item(key = "mode_card") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                ) {
+                    OverlayDropdownPreference(
+                        items = modeItems,
+                        selectedIndex = OcrMode.entries.indexOf(prefs.ocrMode).coerceAtLeast(0),
+                        title = stringResource(R.string.settings_ocr_mode),
+                        summary = "按场景调整检测长边分辨率、批大小与线程数",
+                        onSelectedIndexChange = { index ->
+                            val selected = OcrMode.entries.getOrNull(index) ?: return@OverlayDropdownPreference
+                            if (selected != prefs.ocrMode) {
+                                AppSettings.setOcrMode(context, selected)
+                                FileLog.i("settings", "OCR mode set to ${selected.name}")
+                                showNotice(nextOcrNotice)
+                            }
+                        },
+                    )
+                    SwitchPreference(
+                        checked = prefs.experimentalSpeed,
+                        onCheckedChange = { checked ->
+                            AppSettings.setExperimentalSpeedEnabled(context, checked)
+                            FileLog.i("settings", "Experimental speed set to $checked")
+                            showNotice(nextOcrNotice)
+                        },
+                        title = stringResource(R.string.settings_experimental_speed),
+                        summary = stringResource(R.string.settings_experimental_speed_summary),
+                    )
+                }
+            }
+
+            item(key = "diag_title") {
+                SmallTitle(text = "外观与诊断")
+            }
+            item(key = "diag_card") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                ) {
+                    OverlayDropdownPreference(
+                        items = themeItems,
+                        selectedIndex = CopyEvoThemeMode.entries.indexOf(prefs.themeMode).coerceAtLeast(0),
+                        title = "主题外观",
+                        summary = "支持浅色、深色与壁纸 Monet 动态取色",
+                        onSelectedIndexChange = { index ->
+                            val selected = CopyEvoThemeMode.entries.getOrNull(index) ?: return@OverlayDropdownPreference
+                            AppSettings.setThemeMode(context, selected)
+                        },
+                    )
+                    SwitchPreference(
+                        checked = prefs.fileLogging,
+                        onCheckedChange = { checked ->
+                            AppSettings.setFileLoggingEnabled(context, checked)
+                            FileLog.setEnabled(context, checked)
+                            showNotice(if (checked) logOnNotice else logOffNotice)
+                        },
+                        title = stringResource(R.string.settings_file_logging),
+                        summary = stringResource(R.string.settings_file_logging_summary),
+                    )
+                    BasicComponent(
+                        title = "低功耗无驻留架构",
+                        summary = "独立 :ocr 进程 · 10 秒闲置销毁 · 截屏即停前台服务 · 默认纯 CPU 按需推理",
+                    )
+                }
+            }
+
+            item(key = "bottom_spacer") {
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+private fun isPackageInstalled(context: Context, packageName: String): Boolean {
+    return runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(packageName, 0)
+        }
+        true
+    }.getOrDefault(false)
+}

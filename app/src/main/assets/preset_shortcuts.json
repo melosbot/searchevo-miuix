@@ -1,0 +1,86 @@
+[
+  {
+    "id": "alipay_scan",
+    "name": "支付宝扫一扫",
+    "category": "支付宝",
+    "packageName": "com.eg.android.AlipayGphone",
+    "uri": "alipayqr://platformapi/startapp?saId=10000007"
+  },
+  {
+    "id": "alipay_transit",
+    "name": "支付宝乘车码",
+    "category": "支付宝",
+    "packageName": "com.eg.android.AlipayGphone",
+    "uri": "alipayqr://platformapi/startapp?saId=200011235"
+  },
+  {
+    "id": "alipay_pay",
+    "name": "支付宝付款码",
+    "category": "支付宝",
+    "packageName": "com.eg.android.AlipayGphone",
+    "uri": "alipayss://platformapi/startapp?appId=20000056&source=shortcut#Intent;component=com.eg.android.AlipayGphone/.FastStartActivity;B.directly=true;B.fromDesktop=true;end"
+  },
+  {
+    "id": "alipay_receive",
+    "name": "支付宝收款码",
+    "category": "支付宝",
+    "packageName": "com.eg.android.AlipayGphone",
+    "uri": "alipayqr://platformapi/startapp?saId=20000123"
+  },
+  {
+    "id": "alipay_forest",
+    "name": "蚂蚁森林",
+    "category": "支付宝",
+    "packageName": "com.eg.android.AlipayGphone",
+    "uri": "alipays://platformapi/startapp?appId=60000002"
+  },
+  {
+    "id": "alipay_cainiao",
+    "name": "菜鸟裹裹",
+    "category": "支付宝",
+    "packageName": "com.eg.android.AlipayGphone",
+    "uri": "alipays://platformapi/startapp?saId=2021001141626787"
+  },
+  {
+    "id": "wechat_scan",
+    "name": "微信扫一扫",
+    "category": "微信",
+    "packageName": "com.tencent.mm",
+    "uri": "#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.tencent.mm;component=com.tencent.mm/.ui.LauncherUI;B.LauncherUI.From.Scaner.Shortcut=true;end"
+  },
+  {
+    "id": "wechat_pay",
+    "name": "微信付款码",
+    "category": "微信",
+    "packageName": "com.tencent.mm",
+    "uri": "#Intent;action=com.tencent.mm.action.BIZSHORTCUT;launchFlags=0x4000000;S.LauncherUI.Shortcut.LaunchType=launch_type_offline_wallet;end"
+  },
+  {
+    "id": "taobao_orders",
+    "name": "淘宝订单",
+    "category": "购物",
+    "packageName": "com.taobao.taobao",
+    "uri": "taobao://taobao.trade.order/orderlist.htm"
+  },
+  {
+    "id": "jd_orders",
+    "name": "京东订单",
+    "category": "购物",
+    "packageName": "com.jingdong.app.mall",
+    "uri": "openapp.jdmobile://virtual?params={category:jump,des:orderlist}"
+  },
+  {
+    "id": "clock_timer",
+    "name": "新建计时器",
+    "category": "系统",
+    "packageName": "com.android.deskclock",
+    "uri": "intent:#Intent;action=android.intent.action.SET_TIMER;launchFlags=0x1000c000;end"
+  },
+  {
+    "id": "clock_alarm",
+    "name": "新建闹钟",
+    "category": "系统",
+    "packageName": "com.android.deskclock",
+    "uri": "intent:#Intent;action=android.intent.action.SET_ALARM;launchFlags=0x1000c000;end"
+  }
+]

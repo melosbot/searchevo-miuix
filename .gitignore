@@ -1,0 +1,53 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+.kotlin/
+.externalNativeBuild/
+.cxx/
+captures/
+*.apk
+*.aab
+*.ap_
+*.apks
+*.idsig
+*.dex
+*.class
+*.hprof
+
+# Machine configuration, signing keys and service credentials
+local.properties
+key.properties
+keystore.properties
+signing.properties
+secrets.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+google-services.json
+
+# Local exports, diagnostics and working material
+*.evoBak
+*.log
+*.db
+*.db-*
+*.sqlite*
+*.zip
+/artifacts/
+/work/
+/.planning/
+/.agents/
+/AGENTS.md
+
+# IDE & OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+.navigation/

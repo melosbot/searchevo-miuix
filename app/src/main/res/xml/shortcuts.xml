@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_search"
+        android:shortcutId="overlay_search"
+        android:shortcutLongLabel="@string/shortcut_overlay_long"
+        android:shortcutShortLabel="@string/shortcut_overlay_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="searchevo-miuix://main/overlay" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_screen"
+        android:shortcutId="qr_scan"
+        android:shortcutLongLabel="@string/shortcut_qr_long"
+        android:shortcutShortLabel="@string/shortcut_qr_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="searchevo-miuix://main/qr" />
+    </shortcut>
+</shortcuts>

@@ -1,0 +1,10 @@
+# Preserve launcher line endings and the exact bytes of upstream assets.
+/gradlew text eol=lf
+/gradlew.bat text eol=crlf
+*.jar binary
+*.onnx binary
+*.png binary
+/LICENSE -text
+*/src/main/assets/licenses/*.txt -text
+/app/src/main/assets/jieba_dict.txt -text
+/app/src/ocr*/assets/**/inference.yml -text
