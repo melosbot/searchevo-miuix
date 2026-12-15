@@ -99,6 +99,7 @@ import com.searchevo.miuix.data.OverlayBackgroundBlurMode
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.SearchSectionType
 import com.searchevo.miuix.data.ShortcutLaunchResult
+import com.searchevo.miuix.data.isShellShortcut
 import com.searchevo.miuix.data.SuggestionFetcher
 import com.searchevo.miuix.data.SuggestionSourceOption
 import com.searchevo.miuix.data.SystemSettingItem
@@ -110,6 +111,7 @@ import com.searchevo.miuix.ui.HyperGlassHelper
 import com.searchevo.miuix.ui.SearchEvoViewModel
 import com.searchevo.miuix.ui.SearchUiState
 import com.searchevo.miuix.ui.components.AppIconView
+import com.searchevo.miuix.ui.components.ShortcutIconView
 import com.searchevo.miuix.ui.components.BrowserEntryResultRow
 import com.searchevo.miuix.ui.components.ContactResultRow
 import com.searchevo.miuix.ui.components.EngineTagHintsRow
@@ -324,19 +326,37 @@ class OverlaySearchActivity : ComponentActivity() {
                         }
                     },
                     onLaunchShortcut = { sc ->
-                        viewModel.launchShortcutAsync(sc) { result ->
-                            when (result) {
-                                is ShortcutLaunchResult.Launched -> {
-                                    if (result.unfrozenPackage != null) {
-                                        Toast.makeText(this, "已解冻并启动「${sc.name}」", Toast.LENGTH_SHORT).show()
-                                    }
-                                    finish()
+                        if (sc.isShellShortcut) {
+                            val appContext = applicationContext
+                            SearchEvoApp.instance.appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                val result = SearchEvoApp.instance.searchRepository.launchShortcut(sc)
+                                if (result is ShortcutLaunchResult.Launched) {
+                                    SearchEvoApp.instance.settingsStore.recordShortcutUse(sc.id)
                                 }
-                                is ShortcutLaunchResult.Failed -> Toast.makeText(
-                                    this,
-                                    shortcutLaunchFailureMessage(result.reason),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
+                                val msg = when (result) {
+                                    is ShortcutLaunchResult.Launched -> "已执行「${sc.name}」"
+                                    is ShortcutLaunchResult.Failed -> shortcutLaunchFailureMessage(result.reason)
+                                }
+                                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                    Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            finish()
+                        } else {
+                            viewModel.launchShortcutAsync(sc) { result ->
+                                when (result) {
+                                    is ShortcutLaunchResult.Launched -> {
+                                        if (result.unfrozenPackage != null) {
+                                            Toast.makeText(this, "已解冻并启动「${sc.name}」", Toast.LENGTH_SHORT).show()
+                                        }
+                                        finish()
+                                    }
+                                    is ShortcutLaunchResult.Failed -> Toast.makeText(
+                                        this,
+                                        shortcutLaunchFailureMessage(result.reason),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
                             }
                         }
                     },
@@ -902,10 +922,8 @@ private fun OverlayQuickSearchPanel(
                                                                                         .padding(horizontal = 11.dp, vertical = 6.dp),
                                                                                     verticalAlignment = Alignment.CenterVertically,
                                                                                 ) {
-                                                                                    AppIconView(
-                                                                                        packageName = sc.packageName,
-                                                                                        fallbackLetter = sc.name,
-                                                                                        customIconPath = sc.customIconPath,
+                                                                                    ShortcutIconView(
+                                                                                        shortcut = sc,
                                                                                         size = 18.dp,
                                                                                     )
                                                                                     Spacer(Modifier.width(6.dp))

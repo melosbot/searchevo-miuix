@@ -45,8 +45,10 @@ import com.searchevo.miuix.data.IconStorage
 import com.searchevo.miuix.data.InstalledApp
 import com.searchevo.miuix.data.PinyinMatcher
 import com.searchevo.miuix.data.SearchEngine
+import com.searchevo.miuix.data.ShortcutType
 import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.WheelSlotType
+import com.searchevo.miuix.data.isShellShortcut
 import com.searchevo.miuix.data.toWheelSlot
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.anim.folmeSpring
@@ -92,13 +94,15 @@ fun ShortcutCreatorSheet(
     val customCatState = rememberTextFieldState("自定义")
     val customPkgState = rememberTextFieldState()
     val customUriState = rememberTextFieldState()
+    val customShellState = rememberTextFieldState()
+    var customShortcutType by remember { mutableStateOf(ShortcutType.URI) }
 
     var isMounted by remember { mutableStateOf(false) }
     LaunchedEffect(show) {
         if (show) isMounted = true
     }
 
-    val tabs = remember { listOf("选应用", "热门模板", "网页书签", "高级 URI") }
+    val tabs = remember { listOf("选应用", "热门模板", "网页书签", "高级/命令") }
 
     GlassBottomSheet(
         show = show,
@@ -275,53 +279,97 @@ fun ShortcutCreatorSheet(
                     }
                 }
 
-                // Tab 3: Advanced Custom Scheme / Intent URI with 1-tap Test Launch
+                // Tab 3: Advanced Custom Scheme / Intent URI or Root Shell Command with 1-tap Test Launch
                 else -> {
+                    val isShell = customShortcutType == ShortcutType.SHELL
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SheetGlassTabRow(
+                            tabs = listOf("URI / Intent", "Shell 命令"),
+                            selectedIndex = if (isShell) 1 else 0,
+                            onSelect = { idx ->
+                                val nextType = if (idx == 1) ShortcutType.SHELL else ShortcutType.URI
+                                customShortcutType = nextType
+                                val cat = customCatState.text.toString().trim()
+                                if (nextType == ShortcutType.SHELL && (cat.isEmpty() || cat == "自定义")) {
+                                    customCatState.setTextAndPlaceCursorAtEnd("Shell")
+                                } else if (nextType == ShortcutType.URI && cat == "Shell") {
+                                    customCatState.setTextAndPlaceCursorAtEnd("自定义")
+                                }
+                            },
+                            backdrop = backdrop,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         GlassTextField(
                             state = customNameState,
-                            label = "捷径名称",
+                            label = if (isShell) "捷径名称（如：开关飞行模式）" else "捷径名称",
                             useLabelAsPlaceholder = true,
                             lineLimits = TextFieldLineLimits.SingleLine,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         GlassTextField(
                             state = customCatState,
-                            label = "分组标签（如：支付宝 / 微信 / 自定义）",
+                            label = if (isShell) "分组标签（如：Shell / 系统）" else "分组标签（如：支付宝 / 微信 / 自定义）",
                             useLabelAsPlaceholder = true,
                             lineLimits = TextFieldLineLimits.SingleLine,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        GlassTextField(
-                            state = customPkgState,
-                            label = "图标关联包名（可选）",
-                            useLabelAsPlaceholder = true,
-                            lineLimits = TextFieldLineLimits.SingleLine,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        GlassTextField(
-                            state = customUriState,
-                            label = "Scheme 或 intent:#Intent;... 链接",
-                            useLabelAsPlaceholder = true,
-                            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        if (!isShell) {
+                            GlassTextField(
+                                state = customPkgState,
+                                label = "图标关联包名（可选）",
+                                useLabelAsPlaceholder = true,
+                                lineLimits = TextFieldLineLimits.SingleLine,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            GlassTextField(
+                                state = customUriState,
+                                label = "Scheme 或 intent:#Intent;... 链接",
+                                useLabelAsPlaceholder = true,
+                                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            GlassTextField(
+                                state = customShellState,
+                                label = "Root Shell 命令（通过 su -c 执行，10 秒超时）",
+                                useLabelAsPlaceholder = true,
+                                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             GlassDialogButton(
                                 onClick = {
-                                    val cUri = customUriState.text.toString().trim()
                                     val cName = customNameState.text.toString().trim()
                                     val cCat = customCatState.text.toString().trim()
-                                    val cPkg = customPkgState.text.toString().trim()
-                                    if (cUri.isEmpty()) {
-                                        onShowNotice("请先输入 URI")
+                                    if (isShell) {
+                                        val cCmd = customShellState.text.toString().trim()
+                                        if (cCmd.isEmpty()) {
+                                            onShowNotice("请先输入 Shell 命令")
+                                        } else {
+                                            onTestShortcut(
+                                                AppShortcutItem(
+                                                    id = "test_shell",
+                                                    name = cName.ifBlank { "测试命令" },
+                                                    category = cCat.ifBlank { "Shell" },
+                                                    type = ShortcutType.SHELL,
+                                                    shellCommand = cCmd,
+                                                ),
+                                            )
+                                        }
                                     } else {
-                                        onTestShortcut(
-                                            AppShortcutItem("test", cName.ifBlank { "测试" }, cCat.ifBlank { "自定义" }, cPkg, cUri),
-                                        )
+                                        val cUri = customUriState.text.toString().trim()
+                                        val cPkg = customPkgState.text.toString().trim()
+                                        if (cUri.isEmpty()) {
+                                            onShowNotice("请先输入 URI")
+                                        } else {
+                                            onTestShortcut(
+                                                AppShortcutItem("test", cName.ifBlank { "测试" }, cCat.ifBlank { "自定义" }, cPkg, cUri),
+                                            )
+                                        }
                                     }
                                 },
                                 role = GlassDialogButtonRole.Normal,
@@ -332,26 +380,47 @@ fun ShortcutCreatorSheet(
                             GlassDialogButton(
                                 onClick = {
                                     val cName = customNameState.text.toString().trim()
-                                    val cUri = customUriState.text.toString().trim()
                                     val cCat = customCatState.text.toString().trim()
-                                    val cPkg = customPkgState.text.toString().trim()
-                                    if (cName.isEmpty() || cUri.isEmpty()) {
-                                        onShowNotice("请填写名称和 URI")
-                                        return@GlassDialogButton
+                                    if (isShell) {
+                                        val cCmd = customShellState.text.toString().trim()
+                                        if (cName.isEmpty() || cCmd.isEmpty()) {
+                                            onShowNotice("请填写名称和 Shell 命令")
+                                            return@GlassDialogButton
+                                        }
+                                        onAddShortcut(
+                                            AppShortcutItem(
+                                                id = "",
+                                                name = cName,
+                                                category = cCat.ifBlank { "Shell" },
+                                                type = ShortcutType.SHELL,
+                                                shellCommand = cCmd,
+                                            ),
+                                        )
+                                        customNameState.setTextAndPlaceCursorAtEnd("")
+                                        customShellState.setTextAndPlaceCursorAtEnd("")
+                                        onShowNotice("Shell 捷径已保存")
+                                        onDismiss()
+                                    } else {
+                                        val cUri = customUriState.text.toString().trim()
+                                        val cPkg = customPkgState.text.toString().trim()
+                                        if (cName.isEmpty() || cUri.isEmpty()) {
+                                            onShowNotice("请填写名称和 URI")
+                                            return@GlassDialogButton
+                                        }
+                                        onAddShortcut(
+                                            AppShortcutItem(
+                                                id = "",
+                                                name = cName,
+                                                category = cCat.ifBlank { "自定义" },
+                                                packageName = cPkg,
+                                                uri = cUri,
+                                            ),
+                                        )
+                                        customNameState.setTextAndPlaceCursorAtEnd("")
+                                        customUriState.setTextAndPlaceCursorAtEnd("")
+                                        onShowNotice("自定义捷径已保存")
+                                        onDismiss()
                                     }
-                                    onAddShortcut(
-                                        AppShortcutItem(
-                                            id = "",
-                                            name = cName,
-                                            category = cCat.ifBlank { "自定义" },
-                                            packageName = cPkg,
-                                            uri = cUri,
-                                        ),
-                                    )
-                                    customNameState.setTextAndPlaceCursorAtEnd("")
-                                    customUriState.setTextAndPlaceCursorAtEnd("")
-                                    onShowNotice("自定义捷径已保存")
-                                    onDismiss()
                                 },
                                 role = GlassDialogButtonRole.Primary,
                                 modifier = Modifier.weight(1f),
@@ -500,7 +569,7 @@ fun WheelEditorSheet(
                             subtitle = when (slot.type) {
                                 WheelSlotType.BUILTIN -> slot.action.label
                                 WheelSlotType.APP -> "应用"
-                                WheelSlotType.SHORTCUT -> "捷径"
+                                WheelSlotType.SHORTCUT -> if (slot.isShellShortcut) "Shell 命令" else "捷径"
                                 WheelSlotType.ENGINE -> "搜索引擎（搜剪贴板）"
                             },
                             leading = {
@@ -684,16 +753,14 @@ fun WheelEditorSheet(
                                         shortcuts.forEach { sc ->
                                             SheetSelectableRowCard(
                                                 title = sc.name,
-                                                subtitle = sc.category,
+                                                subtitle = if (sc.isShellShortcut) "${sc.category} · Shell 命令" else sc.category,
                                                 onClick = {
                                                     onAddSlot(sc.toWheelSlot())
                                                     onShowNotice("已加入轮盘：${sc.name}")
                                                 },
                                                 leading = {
-                                                    AppIconView(
-                                                        packageName = sc.packageName,
-                                                        fallbackLetter = sc.name,
-                                                        customIconPath = sc.customIconPath,
+                                                    ShortcutIconView(
+                                                        shortcut = sc,
                                                         size = 34.dp,
                                                     )
                                                 },

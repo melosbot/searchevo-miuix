@@ -70,6 +70,7 @@ import com.searchevo.miuix.data.orderedEnabledSearchSections
 import com.searchevo.miuix.data.sortedEngines
 import com.searchevo.miuix.ui.SearchUiState
 import com.searchevo.miuix.ui.components.AppIconView
+import com.searchevo.miuix.ui.components.ShortcutIconView
 import com.searchevo.miuix.ui.components.BrowserEntryResultRow
 import com.searchevo.miuix.ui.components.ContactResultRow
 import com.searchevo.miuix.ui.components.EngineItemChip
@@ -900,10 +901,8 @@ fun SearchScreen(
                                                                 .padding(horizontal = 10.dp, vertical = 10.dp),
                                                             verticalAlignment = Alignment.CenterVertically,
                                                         ) {
-                                                            AppIconView(
-                                                                packageName = sc.packageName,
-                                                                fallbackLetter = sc.name,
-                                                                customIconPath = sc.customIconPath,
+                                                            ShortcutIconView(
+                                                                shortcut = sc,
                                                                 size = 32.dp,
                                                             )
                                                             Spacer(Modifier.width(9.dp))
@@ -950,10 +949,8 @@ fun SearchScreen(
                                                 .padding(horizontal = 16.dp, vertical = 11.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            AppIconView(
-                                                packageName = shortcut.packageName,
-                                                fallbackLetter = shortcut.name,
-                                                customIconPath = shortcut.customIconPath,
+                                            ShortcutIconView(
+                                                shortcut = shortcut,
                                                 size = 38.dp,
                                             )
                                             Spacer(Modifier.width(12.dp))

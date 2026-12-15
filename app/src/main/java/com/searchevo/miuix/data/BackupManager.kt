@@ -177,9 +177,9 @@ object BackupManager {
 
         val restored = parsed.copy(
             engines = parsed.engines.map { it.copy(customIconPath = resolveIcon(it.customIconPath)) },
-            shortcuts = parsed.shortcuts.filterNot { it.uri.isCommandShortcut() }
+            shortcuts = parsed.shortcuts.filterNot { !it.isShellShortcut && it.uri.isCommandShortcut() }
                 .map { it.copy(customIconPath = resolveIcon(it.customIconPath)) },
-            wheelSlots = parsed.wheelSlots.filterNot { it.uri.isCommandShortcut() }
+            wheelSlots = parsed.wheelSlots.filterNot { !it.isShellShortcut && it.uri.isCommandShortcut() }
                 .map { it.copy(customIconPath = resolveIcon(it.customIconPath)) },
         )
         return BackupImportSummary(
@@ -320,7 +320,9 @@ object BackupManager {
 
         // Keep user's existing shortcuts merged behind imported ones (deduplicated by URI)
         val importedUriSet = sortedLegacyShortcuts.map { it.uri }.toSet()
-        val mergedShortcuts = (sortedLegacyShortcuts + current.shortcuts.filterNot { it.uri in importedUriSet }).take(260)
+        val mergedShortcuts = (
+            sortedLegacyShortcuts + current.shortcuts.filterNot { !it.isShellShortcut && it.uri in importedUriSet }
+        ).take(260)
 
         // 3) Parse Apps (`app`) -> usage priorities & pinned order
         val appArr = root.optJSONArray("app") ?: JSONArray()

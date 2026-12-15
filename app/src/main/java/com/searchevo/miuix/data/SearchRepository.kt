@@ -83,6 +83,7 @@ internal fun String.isCommandShortcut(): Boolean = trimStart().let {
 class SearchRepository(
     private val context: Context,
     private val settingsStore: SettingsStore,
+    private val rootShellExecutor: RootShellExecutor = DefaultRootShellExecutor(),
 ) {
     private val iconCache = ConcurrentHashMap<String, Bitmap>()
     private val installedPkgCache = ConcurrentHashMap<String, Boolean>()
@@ -699,6 +700,16 @@ class SearchRepository(
     }
 
     suspend fun launchShortcut(shortcut: AppShortcutItem): ShortcutLaunchResult {
+        if (shortcut.isShellShortcut) {
+            val command = shortcut.shellCommand.trim()
+            if (command.isEmpty()) return ShortcutLaunchResult.Failed(ShortcutLaunchFailure.INVALID_URI)
+            return when (rootShellExecutor.execute(command).status) {
+                RootShellStatus.SUCCESS -> ShortcutLaunchResult.Launched()
+                RootShellStatus.ROOT_UNAVAILABLE -> ShortcutLaunchResult.Failed(ShortcutLaunchFailure.ROOT_UNAVAILABLE)
+                RootShellStatus.TIMEOUT -> ShortcutLaunchResult.Failed(ShortcutLaunchFailure.SHELL_TIMEOUT)
+                RootShellStatus.FAILED -> ShortcutLaunchResult.Failed(ShortcutLaunchFailure.SHELL_FAILED)
+            }
+        }
         val raw = shortcut.uri.trim().trimEnd('\'')
         if (raw.isEmpty()) return ShortcutLaunchResult.Failed(ShortcutLaunchFailure.INVALID_URI)
         if (raw.isCommandShortcut()) return ShortcutLaunchResult.Failed(ShortcutLaunchFailure.UNSUPPORTED_COMMAND)

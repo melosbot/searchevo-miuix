@@ -51,6 +51,7 @@ import com.searchevo.miuix.data.AppShortcutItem
 import com.searchevo.miuix.data.PinyinMatcher
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.UserSettings
+import com.searchevo.miuix.data.isShellShortcut
 import com.searchevo.miuix.data.sortShortcutsByPriority
 import com.searchevo.miuix.data.sortedEngines
 import com.searchevo.miuix.ui.components.AppIconView
@@ -59,6 +60,7 @@ import com.searchevo.miuix.ui.components.EvoSymbolIcon
 import com.searchevo.miuix.ui.components.GroupedCardItemContainer
 import com.searchevo.miuix.ui.components.PinActionButton
 import com.searchevo.miuix.ui.components.ReorderModeTogglePill
+import com.searchevo.miuix.ui.components.ShortcutIconView
 import com.searchevo.miuix.ui.components.SmoothReorderColumn
 import com.searchevo.miuix.ui.components.WheelSlotIconView
 import top.yukonga.miuix.kmp.anim.folmeSpring
@@ -158,7 +160,12 @@ fun ShortcutsScreen(
                 val py = pinyinCache.getOrPut("${sc.name}|${sc.category}") {
                     PinyinMatcher.buildIndex("${sc.name} ${sc.category}")
                 }
-                val score = PinyinMatcher.score(q, sc.name, py.fullPinyin, py.initials, "${sc.category} ${sc.packageName} ${sc.uri}")
+                val extra = if (sc.isShellShortcut) {
+                    "${sc.category} shell 命令 ${sc.shellCommand}"
+                } else {
+                    "${sc.category} ${sc.packageName} ${sc.uri}"
+                }
+                val score = PinyinMatcher.score(q, sc.name, py.fullPinyin, py.initials, extra)
                 if (score > 0) {
                     val freq = (settings.shortcutUsageCounts[sc.id] ?: 0).coerceAtMost(30) * 120
                     sc to (score + freq)
@@ -551,8 +558,8 @@ fun ShortcutsScreen(
                                 ShortcutRowContent(
                                     shortcut = shortcut,
                                     isPinned = true,
-                                    isFrozen = repo.isAppFrozenCached(shortcut.packageName),
-                                    isAvailable = repo.isPackageInstalledOrFrozen(shortcut.packageName),
+                                    isFrozen = !shortcut.isShellShortcut && repo.isAppFrozenCached(shortcut.packageName),
+                                    isAvailable = shortcut.isShellShortcut || repo.isPackageInstalledOrFrozen(shortcut.packageName),
                                     usageCount = settings.shortcutUsageCounts[shortcut.id] ?: 0,
                                     isReordering = isReorderingPinnedShortcuts,
                                     onLaunch = { onLaunchShortcut(shortcut) },
@@ -595,8 +602,8 @@ fun ShortcutsScreen(
                             ShortcutRowContent(
                                 shortcut = shortcut,
                                 isPinned = false,
-                                isFrozen = repo.isAppFrozenCached(shortcut.packageName),
-                                isAvailable = repo.isPackageInstalledOrFrozen(shortcut.packageName),
+                                isFrozen = !shortcut.isShellShortcut && repo.isAppFrozenCached(shortcut.packageName),
+                                isAvailable = shortcut.isShellShortcut || repo.isPackageInstalledOrFrozen(shortcut.packageName),
                                 usageCount = settings.shortcutUsageCounts[shortcut.id] ?: 0,
                                 onLaunch = { onLaunchShortcut(shortcut) },
                                 onTogglePin = { onTogglePinShortcut(shortcut.id) },
@@ -632,8 +639,8 @@ fun ShortcutsScreen(
                             ShortcutRowContent(
                                 shortcut = shortcut,
                                 isPinned = shortcut.id in pinnedShortcutSet,
-                                isFrozen = repo.isAppFrozenCached(shortcut.packageName),
-                                isAvailable = repo.isPackageInstalledOrFrozen(shortcut.packageName),
+                                isFrozen = !shortcut.isShellShortcut && repo.isAppFrozenCached(shortcut.packageName),
+                                isAvailable = shortcut.isShellShortcut || repo.isPackageInstalledOrFrozen(shortcut.packageName),
                                 usageCount = settings.shortcutUsageCounts[shortcut.id] ?: 0,
                                 onLaunch = { onLaunchShortcut(shortcut) },
                                 onTogglePin = { onTogglePinShortcut(shortcut.id) },
@@ -663,10 +670,11 @@ private fun ShortcutRowContent(
     onAddToWheel: () -> Unit,
     onEdit: () -> Unit,
 ) {
-    val subtitleText = remember(shortcut.category, isPinned, isFrozen, isAvailable, usageCount) {
+    val subtitleText = remember(shortcut.category, shortcut.type, isPinned, isFrozen, isAvailable, usageCount) {
         buildString {
             if (isPinned) append("已置顶 · ")
             append(shortcut.category)
+            if (shortcut.isShellShortcut) append(" · Shell 命令")
             if (!isPinned && usageCount > 0) append(" · 常用 $usageCount 次")
             if (!isAvailable) append(" · 应用未安装")
             else if (isFrozen) append(" · 已冻结")
@@ -680,10 +688,8 @@ private fun ShortcutRowContent(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(contentAlignment = Alignment.BottomEnd) {
-            AppIconView(
-                packageName = shortcut.packageName,
-                fallbackLetter = shortcut.name,
-                customIconPath = shortcut.customIconPath,
+            ShortcutIconView(
+                shortcut = shortcut,
                 size = 38.dp,
                 modifier = if (isFrozen) Modifier.alpha(0.56f) else Modifier,
             )

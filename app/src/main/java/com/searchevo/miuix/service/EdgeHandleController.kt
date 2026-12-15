@@ -37,9 +37,13 @@ import com.searchevo.miuix.data.ItemDisplayMode
 import com.searchevo.miuix.data.OcrEngineOption
 import com.searchevo.miuix.data.OverlayBackgroundBlurMode
 import com.searchevo.miuix.data.SearchEngine
+import com.searchevo.miuix.data.ShortcutLaunchResult
+import com.searchevo.miuix.data.ShortcutType
 import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.WheelSlotType
 import com.searchevo.miuix.data.isPublishedDynamicShortcut
+import com.searchevo.miuix.data.isShellShortcut
+import com.searchevo.miuix.ui.shortcutLaunchFailureMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -552,11 +556,27 @@ class EdgeHandleController(
                         val settings = runCatching {
                             SearchEvoApp.instance.settingsStore.settingsFlow.first()
                         }.getOrNull()
+                        if (slot.isShellShortcut) {
+                            val result = SearchEvoApp.instance.searchRepository.launchShortcut(
+                                AppShortcutItem(
+                                    id = slot.id,
+                                    name = slot.label,
+                                    type = ShortcutType.SHELL,
+                                    shellCommand = slot.shellCommand,
+                                    customIconPath = slot.customIconPath,
+                                ),
+                            )
+                            showWheelShortcutFeedback(context, slot.label, isShell = true, result = result)
+                            return@launch
+                        }
                         if (slot.type == WheelSlotType.SHORTCUT && slot.publishedShortcutId.isNotEmpty()) {
                             settings?.shortcuts?.firstOrNull {
                                 it.id == slot.publishedShortcutId && it.packageName == slot.packageName &&
                                     it.isPublishedDynamicShortcut
-                            }?.let { SearchEvoApp.instance.searchRepository.launchShortcut(it) }
+                            }?.let {
+                                val result = SearchEvoApp.instance.searchRepository.launchShortcut(it)
+                                showWheelShortcutFeedback(context, slot.label, isShell = false, result = result)
+                            }
                             return@launch
                         }
                         val engineTemplate = resolveEngineTemplate(slot, settings?.engines.orEmpty())
@@ -582,7 +602,7 @@ class EdgeHandleController(
                                 runCatching { context.startActivity(intent) }
                             }
                         } else if (slot.uri.isNotBlank()) {
-                            SearchEvoApp.instance.searchRepository.launchShortcut(
+                            val result = SearchEvoApp.instance.searchRepository.launchShortcut(
                                 AppShortcutItem(
                                     id = slot.id,
                                     name = slot.label,
@@ -591,11 +611,27 @@ class EdgeHandleController(
                                     customIconPath = slot.customIconPath,
                                 )
                             )
+                            showWheelShortcutFeedback(context, slot.label, isShell = false, result = result)
                         } else if (slot.packageName.isNotBlank()) {
                             SearchEvoApp.instance.searchRepository.launchApp(slot.packageName)
                         }
                     }
                 }
+            }
+        }
+
+        private fun showWheelShortcutFeedback(
+            context: Context,
+            label: String,
+            isShell: Boolean,
+            result: ShortcutLaunchResult,
+        ) {
+            val message = when (result) {
+                is ShortcutLaunchResult.Launched -> if (isShell) "已执行「$label」" else null
+                is ShortcutLaunchResult.Failed -> shortcutLaunchFailureMessage(result.reason)
+            } ?: return
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(context.applicationContext, message, Toast.LENGTH_SHORT).show()
             }
         }
 

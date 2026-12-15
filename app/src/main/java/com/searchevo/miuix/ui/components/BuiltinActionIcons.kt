@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 object BuiltinActionIcons {
 
     private val bitmapCache = ConcurrentHashMap<Pair<EdgeTriggerAction, Int>, Bitmap>()
+    private val shellBitmapCache = ConcurrentHashMap<Int, Bitmap>()
 
     @DrawableRes
     fun drawableResFor(action: EdgeTriggerAction): Int = when (action) {
@@ -43,8 +44,28 @@ object BuiltinActionIcons {
         val clamped = sizePx.coerceIn(48, 512)
         val key = action to clamped
         bitmapCache[key]?.let { if (!it.isRecycled) return it }
+        return renderRoundedDrawable(context, drawableResFor(action), clamped)?.also {
+            bitmapCache[key] = it
+        }
+    }
 
-        val drawable = ContextCompat.getDrawable(context, drawableResFor(action)) ?: return null
+    fun loadShellShortcutBitmap(
+        context: Context,
+        sizePx: Int = 160,
+    ): Bitmap? {
+        val clamped = sizePx.coerceIn(48, 512)
+        shellBitmapCache[clamped]?.let { if (!it.isRecycled) return it }
+        return renderRoundedDrawable(context, R.drawable.ic_shortcut_shell, clamped)?.also {
+            shellBitmapCache[clamped] = it
+        }
+    }
+
+    private fun renderRoundedDrawable(
+        context: Context,
+        @DrawableRes resId: Int,
+        clamped: Int,
+    ): Bitmap? {
+        val drawable = ContextCompat.getDrawable(context, resId) ?: return null
         val bmp = Bitmap.createBitmap(clamped, clamped, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         val radius = clamped * 0.24f
@@ -54,7 +75,6 @@ object BuiltinActionIcons {
         canvas.clipPath(clipPath)
         drawable.setBounds(0, 0, clamped, clamped)
         drawable.draw(canvas)
-        bitmapCache[key] = bmp
         return bmp
     }
 }

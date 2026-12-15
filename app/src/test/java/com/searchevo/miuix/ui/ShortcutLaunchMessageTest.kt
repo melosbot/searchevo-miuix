@@ -16,10 +16,17 @@ class ShortcutLaunchMessageTest {
         assertEquals("目标应用未开放该捷径入口", shortcutLaunchFailureMessage(ShortcutLaunchFailure.TARGET_UNAVAILABLE))
         assertEquals("无法启动该捷径", shortcutLaunchFailureMessage(ShortcutLaunchFailure.START_FAILED))
         assertEquals("不支持此类命令捷径", shortcutLaunchFailureMessage(ShortcutLaunchFailure.UNSUPPORTED_COMMAND))
+        assertEquals("Shell 命令执行失败", shortcutLaunchFailureMessage(ShortcutLaunchFailure.SHELL_FAILED))
+        assertEquals("Shell 命令执行超时", shortcutLaunchFailureMessage(ShortcutLaunchFailure.SHELL_TIMEOUT))
 
-        val unfreezeMessage = shortcutLaunchFailureMessage(ShortcutLaunchFailure.UNFREEZE_FAILED)
-        assertTrue(unfreezeMessage.contains("Root"))
-        ShortcutLaunchFailure.entries.filterNot { it == ShortcutLaunchFailure.UNFREEZE_FAILED }.forEach { reason ->
+        val rootRequiredReasons = setOf(
+            ShortcutLaunchFailure.UNFREEZE_FAILED,
+            ShortcutLaunchFailure.ROOT_UNAVAILABLE,
+        )
+        rootRequiredReasons.forEach { reason ->
+            assertTrue("$reason 应提示 Root 权限", shortcutLaunchFailureMessage(reason).contains("Root"))
+        }
+        ShortcutLaunchFailure.entries.filterNot { it in rootRequiredReasons }.forEach { reason ->
             assertFalse("$reason 不应提示 Root 权限", shortcutLaunchFailureMessage(reason).contains("Root"))
         }
     }

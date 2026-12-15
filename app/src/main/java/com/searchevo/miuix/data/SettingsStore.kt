@@ -514,8 +514,12 @@ class SettingsStore(private val context: Context) {
 
             val next = current.shortcuts.toMutableList()
             val positions = next.withIndex().associate { (index, item) -> item.id to index }.toMutableMap()
-            val existingUris = next.map { it.uri.trim() }.toHashSet()
-            val existingPkgNames = next.map { it.packageName to it.name.trim() }.toHashSet()
+            val existingUris = next.filter { !it.isShellShortcut && it.uri.isNotBlank() }
+                .map { it.uri.trim() }
+                .toHashSet()
+            val existingPkgNames = next.filterNot { it.isShellShortcut }
+                .map { it.packageName to it.name.trim() }
+                .toHashSet()
 
             for (item in discovered) {
                 if (item.id in current.deletedShortcutIds) continue

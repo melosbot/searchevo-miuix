@@ -44,8 +44,10 @@ import com.searchevo.miuix.data.LocalSearchIndex
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.SearchFilterTab
 import com.searchevo.miuix.data.ShortcutLaunchResult
+import com.searchevo.miuix.data.ShortcutType
 import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.WheelSlotType
+import com.searchevo.miuix.data.isShellShortcut
 import com.searchevo.miuix.data.orderedSearchFilterTabs
 import com.searchevo.miuix.data.sortedEngines
 import com.searchevo.miuix.data.toWheelSlot
@@ -182,10 +184,12 @@ fun SearchEvoRoot(
 
     var showShortcutDialog by remember { mutableStateOf(false) }
     var editingShortcutId by remember { mutableStateOf("") }
+    var shortcutTypeDraft by remember { mutableStateOf(ShortcutType.URI) }
     val shortcutNameState = rememberTextFieldState()
     val shortcutCategoryState = rememberTextFieldState("自定义")
     val shortcutPkgState = rememberTextFieldState()
     val shortcutUriState = rememberTextFieldState()
+    val shortcutShellCommandState = rememberTextFieldState()
     var shortcutIconPathDraft by remember { mutableStateOf("") }
 
     val uiScope = rememberCoroutineScope()
@@ -201,8 +205,9 @@ fun SearchEvoRoot(
 
     fun showShortcutResult(shortcut: AppShortcutItem, result: ShortcutLaunchResult) {
         when (result) {
-            is ShortcutLaunchResult.Launched -> if (result.unfrozenPackage != null) {
-                showNotice("已解冻并启动「${shortcut.name}」")
+            is ShortcutLaunchResult.Launched -> when {
+                shortcut.isShellShortcut -> showNotice("已执行「${shortcut.name}」")
+                result.unfrozenPackage != null -> showNotice("已解冻并启动「${shortcut.name}」")
             }
             is ShortcutLaunchResult.Failed -> showNotice(shortcutLaunchFailureMessage(result.reason))
         }
@@ -514,10 +519,12 @@ fun SearchEvoRoot(
                     onOpenShortcutCreator = { showShortcutCreatorSheet = true },
                     onEditShortcut = { sc ->
                         editingShortcutId = sc.id
+                        shortcutTypeDraft = sc.type
                         shortcutNameState.setTextAndPlaceCursorAtEnd(sc.name)
                         shortcutCategoryState.setTextAndPlaceCursorAtEnd(sc.category)
                         shortcutPkgState.setTextAndPlaceCursorAtEnd(sc.packageName)
                         shortcutUriState.setTextAndPlaceCursorAtEnd(sc.uri)
+                        shortcutShellCommandState.setTextAndPlaceCursorAtEnd(sc.shellCommand)
                         shortcutIconPathDraft = sc.customIconPath
                         showShortcutDialog = true
                     },
@@ -747,10 +754,13 @@ fun SearchEvoRoot(
             show = showShortcutDialog,
             editingShortcutId = editingShortcutId,
             backdrop = activeBackdrop,
+            shortcutType = shortcutTypeDraft,
+            onShortcutTypeChange = { shortcutTypeDraft = it },
             nameState = shortcutNameState,
             categoryState = shortcutCategoryState,
             pkgState = shortcutPkgState,
             uriState = shortcutUriState,
+            shellCommandState = shortcutShellCommandState,
             iconPathDraft = shortcutIconPathDraft,
             onIconPathChange = { shortcutIconPathDraft = it },
             onPickIcon = {
@@ -760,10 +770,12 @@ fun SearchEvoRoot(
             onDismissFinished = {
                 if (!showShortcutDialog) {
                     editingShortcutId = ""
+                    shortcutTypeDraft = ShortcutType.URI
                     shortcutNameState.setTextAndPlaceCursorAtEnd("")
                     shortcutCategoryState.setTextAndPlaceCursorAtEnd("自定义")
                     shortcutPkgState.setTextAndPlaceCursorAtEnd("")
                     shortcutUriState.setTextAndPlaceCursorAtEnd("")
+                    shortcutShellCommandState.setTextAndPlaceCursorAtEnd("")
                     shortcutIconPathDraft = ""
                 }
             },
@@ -833,8 +845,11 @@ fun SearchEvoRoot(
             onAddShortcut = viewModel::saveShortcut,
             onTestShortcut = { shortcut ->
                 viewModel.launchShortcutAsync(shortcut, recordUse = false) { result ->
-                    if (result is ShortcutLaunchResult.Failed) {
-                        showNotice(shortcutLaunchFailureMessage(result.reason))
+                    when (result) {
+                        is ShortcutLaunchResult.Launched -> if (shortcut.isShellShortcut) {
+                            showNotice("已执行「${shortcut.name}」")
+                        }
+                        is ShortcutLaunchResult.Failed -> showNotice(shortcutLaunchFailureMessage(result.reason))
                     }
                 }
             },

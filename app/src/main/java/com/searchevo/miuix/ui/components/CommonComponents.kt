@@ -67,13 +67,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.searchevo.miuix.R
 import com.searchevo.miuix.SearchEvoApp
+import com.searchevo.miuix.data.AppShortcutItem
 import com.searchevo.miuix.data.EdgeTriggerAction
 import com.searchevo.miuix.data.IconStorage
 import com.searchevo.miuix.data.ItemDisplayMode
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.WheelSlotType
+import com.searchevo.miuix.data.isShellShortcut
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -560,6 +563,49 @@ fun BuiltinActionIconView(
 }
 
 @Composable
+fun ShellShortcutIconView(
+    size: Dp = 38.dp,
+    modifier: Modifier = Modifier,
+) {
+    Image(
+        painter = painterResource(R.drawable.ic_shortcut_shell),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .size(size)
+            .squircleClip(size * 0.24f),
+    )
+}
+
+@Composable
+fun ShortcutIconView(
+    shortcut: AppShortcutItem,
+    size: Dp = 38.dp,
+    modifier: Modifier = Modifier,
+) {
+    when {
+        shortcut.customIconPath.isNotBlank() -> AppIconView(
+            packageName = "",
+            fallbackLetter = shortcut.name,
+            customIconPath = shortcut.customIconPath,
+            size = size,
+            modifier = modifier,
+        )
+        shortcut.isShellShortcut -> ShellShortcutIconView(
+            size = size,
+            modifier = modifier,
+        )
+        else -> AppIconView(
+            packageName = shortcut.packageName,
+            fallbackLetter = shortcut.name,
+            customIconPath = shortcut.customIconPath,
+            size = size,
+            modifier = modifier,
+        )
+    }
+}
+
+@Composable
 fun WheelSlotIconView(
     slot: WheelSlotItem,
     size: Dp = 34.dp,
@@ -575,6 +621,10 @@ fun WheelSlotIconView(
         )
         slot.type == WheelSlotType.BUILTIN -> BuiltinActionIconView(
             action = slot.action,
+            size = size,
+            modifier = modifier,
+        )
+        slot.isShellShortcut -> ShellShortcutIconView(
             size = size,
             modifier = modifier,
         )

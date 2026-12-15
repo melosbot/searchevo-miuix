@@ -39,6 +39,7 @@ import com.searchevo.miuix.data.SystemSettingItem
 import com.searchevo.miuix.data.ThemeModeOption
 import com.searchevo.miuix.data.UserSettings
 import com.searchevo.miuix.data.WheelSlotItem
+import com.searchevo.miuix.data.isShellShortcut
 import com.searchevo.miuix.data.projectInstalledApps
 import com.searchevo.miuix.data.sortEnginesByPriority
 import com.searchevo.miuix.data.sortShortcutsByPriority
@@ -265,7 +266,7 @@ class SearchEvoViewModel : ViewModel() {
         }
 
         val installedShortcuts = if (SearchSectionType.SHORTCUTS in slice.disabledSections) emptyList() else {
-            slice.shortcuts.filter { sc -> repository.isPackageInstalledOrFrozen(sc.packageName) }
+            slice.shortcuts.filter { sc -> sc.isShellShortcut || repository.isPackageInstalledOrFrozen(sc.packageName) }
         }
         val pinnedShortcutOrder = slice.pinnedShortcutIds.withIndex().associate { it.value to it.index }
         val matchedShortcuts = if (trimmed.isEmpty()) {
@@ -275,7 +276,8 @@ class SearchEvoViewModel : ViewModel() {
                 val py = shortcutPinyinCache.getOrPut("${sc.name}|${sc.category}") {
                     PinyinMatcher.buildIndex(sc.name + sc.category)
                 }
-                val s = PinyinMatcher.score(trimmed, sc.name, py.fullPinyin, py.initials, "${sc.category} ${sc.packageName}")
+                val extra = if (sc.isShellShortcut) "${sc.category} shell 命令 ${sc.shellCommand}" else "${sc.category} ${sc.packageName}"
+                val s = PinyinMatcher.score(trimmed, sc.name, py.fullPinyin, py.initials, extra)
                 if (s > 0) {
                     val freqBoost = (slice.shortcutUsageCounts[sc.id] ?: 0).coerceAtMost(30) * 120
                     sc to (s + freqBoost)

@@ -29,14 +29,25 @@ data class SearchEngine(
 )
 
 @Serializable
+enum class ShortcutType {
+    URI,
+    SHELL,
+}
+
+@Serializable
 data class AppShortcutItem(
     val id: String,
     val name: String,
     val category: String = "自定义",
     val packageName: String = "",
-    val uri: String,
+    val uri: String = "",
     val customIconPath: String = "",
+    val type: ShortcutType = ShortcutType.URI,
+    val shellCommand: String = "",
 )
+
+internal val AppShortcutItem.isShellShortcut: Boolean
+    get() = type == ShortcutType.SHELL
 
 internal val AppShortcutItem.isPublishedDynamicShortcut: Boolean
     get() = id.startsWith("sys_dyn_")
@@ -50,6 +61,9 @@ enum class ShortcutLaunchFailure {
     NO_ACTIVITY,
     PERMISSION_DENIED,
     START_FAILED,
+    ROOT_UNAVAILABLE,
+    SHELL_FAILED,
+    SHELL_TIMEOUT,
 }
 
 sealed interface ShortcutLaunchResult {
@@ -78,16 +92,23 @@ data class WheelSlotItem(
     val uri: String = "",
     val customIconPath: String = "",
     val publishedShortcutId: String = "",
+    val shortcutType: ShortcutType = ShortcutType.URI,
+    val shellCommand: String = "",
 )
+
+internal val WheelSlotItem.isShellShortcut: Boolean
+    get() = type == WheelSlotType.SHORTCUT && shortcutType == ShortcutType.SHELL
 
 internal fun AppShortcutItem.toWheelSlot(): WheelSlotItem = WheelSlotItem(
     id = "",
     label = name.trim(),
     type = WheelSlotType.SHORTCUT,
-    packageName = packageName,
-    uri = if (isPublishedDynamicShortcut) "" else uri,
+    packageName = if (isShellShortcut) "" else packageName,
+    uri = if (isPublishedDynamicShortcut || isShellShortcut) "" else uri,
     customIconPath = customIconPath,
     publishedShortcutId = if (isPublishedDynamicShortcut) id else "",
+    shortcutType = type,
+    shellCommand = if (isShellShortcut) shellCommand else "",
 )
 
 @Serializable

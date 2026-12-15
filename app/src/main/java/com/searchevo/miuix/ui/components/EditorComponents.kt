@@ -42,6 +42,7 @@ import com.searchevo.miuix.data.IconStorage
 import com.searchevo.miuix.data.InstalledApp
 import com.searchevo.miuix.data.PinyinMatcher
 import com.searchevo.miuix.data.SearchEngine
+import com.searchevo.miuix.data.ShortcutType
 import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.WheelSlotType
 import kotlinx.coroutines.launch
@@ -187,9 +188,10 @@ fun EditorIconPickerRow(
     fallbackLetter: String,
     customIconPath: String,
     onPickImage: () -> Unit,
-    onFetchIcon: () -> Unit,
+    onFetchIcon: (() -> Unit)? = null,
     onClearIcon: () -> Unit,
     clearLabel: String = "清除",
+    useShellDefaultIcon: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -197,22 +199,28 @@ fun EditorIconPickerRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        AppIconView(
-            packageName = packageName,
-            fallbackLetter = fallbackLetter,
-            customIconPath = customIconPath,
-            size = 34.dp,
-        )
+        if (useShellDefaultIcon && customIconPath.isBlank()) {
+            ShellShortcutIconView(size = 34.dp)
+        } else {
+            AppIconView(
+                packageName = packageName,
+                fallbackLetter = fallbackLetter,
+                customIconPath = customIconPath,
+                size = 34.dp,
+            )
+        }
         TextButton(
             text = "上传",
             onClick = onPickImage,
             insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
         )
-        TextButton(
-            text = "获取高清",
-            onClick = onFetchIcon,
-            insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-        )
+        if (onFetchIcon != null) {
+            TextButton(
+                text = "获取高清",
+                onClick = onFetchIcon,
+                insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
         if (customIconPath.isNotBlank()) {
             TextButton(
                 text = clearLabel,
@@ -414,10 +422,13 @@ fun ShortcutEditorDialog(
     show: Boolean,
     editingShortcutId: String,
     backdrop: Backdrop?,
+    shortcutType: ShortcutType,
+    onShortcutTypeChange: (ShortcutType) -> Unit,
     nameState: TextFieldState,
     categoryState: TextFieldState,
     pkgState: TextFieldState,
     uriState: TextFieldState,
+    shellCommandState: TextFieldState,
     iconPathDraft: String,
     onIconPathChange: (String) -> Unit,
     onPickIcon: () -> Unit,
@@ -429,6 +440,7 @@ fun ShortcutEditorDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isShell = shortcutType == ShortcutType.SHELL
 
     GlassDialog(
         show = show,
@@ -436,79 +448,125 @@ fun ShortcutEditorDialog(
         onDismissFinished = onDismissFinished,
         backdrop = backdrop,
         title = if (editingShortcutId.isBlank()) "新增应用捷径" else "编辑应用捷径",
-        summary = "支持 URL Scheme 或 intent:#Intent;... 格式",
+        summary = if (isShell) "通过 Root (su -c) 执行 Shell 命令，超时 10 秒" else "支持 URL Scheme 或 intent:#Intent;... 格式",
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val scNameText = nameState.text.toString()
             val scPkgText = pkgState.text.toString()
             val scUriText = uriState.text.toString()
+            val scShellText = shellCommandState.text.toString()
+            SheetGlassTabRow(
+                tabs = listOf("URI / Intent", "Shell 命令"),
+                selectedIndex = if (isShell) 1 else 0,
+                onSelect = { onShortcutTypeChange(if (it == 1) ShortcutType.SHELL else ShortcutType.URI) },
+                backdrop = backdrop,
+                modifier = Modifier.fillMaxWidth(),
+            )
             GlassTextField(
                 state = nameState,
-                label = "捷径名称（如：支付宝扫一扫）",
+                label = if (isShell) "捷径名称（如：切换移动数据）" else "捷径名称（如：支付宝扫一扫）",
                 useLabelAsPlaceholder = true,
                 lineLimits = TextFieldLineLimits.SingleLine,
                 modifier = Modifier.fillMaxWidth(),
             )
             GlassTextField(
                 state = categoryState,
-                label = "分组标签（如：支付宝 / 微信 / 购物）",
+                label = if (isShell) "分组标签（如：Shell / 系统）" else "分组标签（如：支付宝 / 微信 / 购物）",
                 useLabelAsPlaceholder = true,
                 lineLimits = TextFieldLineLimits.SingleLine,
                 modifier = Modifier.fillMaxWidth(),
             )
-            GlassTextField(
-                state = pkgState,
-                label = "关联包名（可选，用于显示图标）",
-                useLabelAsPlaceholder = true,
-                lineLimits = TextFieldLineLimits.SingleLine,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            GlassTextField(
-                state = uriState,
-                label = "直达 URI / Intent",
-                useLabelAsPlaceholder = true,
-                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            if (!isShell) {
+                GlassTextField(
+                    state = pkgState,
+                    label = "关联包名（可选，用于显示图标）",
+                    useLabelAsPlaceholder = true,
+                    lineLimits = TextFieldLineLimits.SingleLine,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                GlassTextField(
+                    state = uriState,
+                    label = "直达 URI / Intent",
+                    useLabelAsPlaceholder = true,
+                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                GlassTextField(
+                    state = shellCommandState,
+                    label = "Shell 命令（如：svc wifi disable）",
+                    useLabelAsPlaceholder = true,
+                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             EditorIconPickerRow(
-                packageName = scPkgText,
+                packageName = if (isShell) "" else scPkgText,
                 fallbackLetter = scNameText.ifBlank { "捷" },
                 customIconPath = iconPathDraft,
                 onPickImage = onPickIcon,
-                onFetchIcon = {
-                    scope.launch {
-                        val fetched = when {
-                            scPkgText.isNotBlank() -> IconStorage.saveIconFromPackage(context, scPkgText.trim(), "app_${scPkgText.trim()}")
-                            scUriText.startsWith("http", ignoreCase = true) -> IconStorage.fetchFaviconForUrl(context, scUriText, scNameText.ifBlank { "sc" })
-                            else -> null
-                        }
-                        if (fetched != null) {
-                            onIconPathChange(fetched)
-                            onShowNotice("已获取图标")
-                        } else {
-                            onShowNotice("请填写包名/网址或手动上传")
+                onFetchIcon = if (isShell) null else {
+                    {
+                        scope.launch {
+                            val fetched = when {
+                                scPkgText.isNotBlank() -> IconStorage.saveIconFromPackage(context, scPkgText.trim(), "app_${scPkgText.trim()}")
+                                scUriText.startsWith("http", ignoreCase = true) -> IconStorage.fetchFaviconForUrl(context, scUriText, scNameText.ifBlank { "sc" })
+                                else -> null
+                            }
+                            if (fetched != null) {
+                                onIconPathChange(fetched)
+                                onShowNotice("已获取图标")
+                            } else {
+                                onShowNotice("请填写包名/网址或手动上传")
+                            }
                         }
                     }
                 },
                 onClearIcon = { onIconPathChange("") },
                 clearLabel = "默认",
+                useShellDefaultIcon = isShell,
             )
             Spacer(Modifier.height(4.dp))
             EditorDialogActionRow(
                 onCancel = onDismiss,
                 onConfirm = {
-                    if (scNameText.isNotBlank() && scUriText.isNotBlank()) {
+                    val name = scNameText.trim()
+                    val cat = categoryState.text.toString().trim().ifBlank { if (isShell) "Shell" else "自定义" }
+                    if (isShell) {
+                        val cmd = scShellText.trim()
+                        if (name.isEmpty() || cmd.isEmpty()) {
+                            onShowNotice("请填写名称和 Shell 命令")
+                            return@EditorDialogActionRow
+                        }
                         onSave(
                             AppShortcutItem(
                                 id = editingShortcutId,
-                                name = scNameText.trim(),
-                                category = categoryState.text.toString().trim().ifBlank { "自定义" },
-                                packageName = scPkgText.trim(),
-                                uri = scUriText.trim(),
+                                name = name,
+                                category = cat,
+                                packageName = "",
+                                uri = "",
                                 customIconPath = iconPathDraft,
+                                type = ShortcutType.SHELL,
+                                shellCommand = cmd,
                             ),
                         )
                         onDismiss()
+                    } else if (name.isNotBlank() && scUriText.isNotBlank()) {
+                        onSave(
+                            AppShortcutItem(
+                                id = editingShortcutId,
+                                name = name,
+                                category = cat,
+                                packageName = scPkgText.trim(),
+                                uri = scUriText.trim(),
+                                customIconPath = iconPathDraft,
+                                type = ShortcutType.URI,
+                                shellCommand = "",
+                            ),
+                        )
+                        onDismiss()
+                    } else {
+                        onShowNotice("请填写名称和 URI")
                     }
                 },
                 onDelete = if (editingShortcutId.isNotBlank()) {

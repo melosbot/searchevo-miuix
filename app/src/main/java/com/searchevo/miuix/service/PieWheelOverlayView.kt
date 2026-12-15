@@ -30,6 +30,7 @@ import com.searchevo.miuix.data.OverlayStrokeStyle
 import com.searchevo.miuix.data.ThemeModeOption
 import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.WheelSlotType
+import com.searchevo.miuix.data.isShellShortcut
 import com.searchevo.miuix.ui.components.BuiltinActionIcons
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -152,6 +153,10 @@ class PieWheelOverlayView(
                 slot.type == WheelSlotType.BUILTIN -> BuiltinActionIcons.loadBitmap(
                     context = context,
                     action = slot.action,
+                    sizePx = (iconBaseSize * 1.4f).toInt().coerceIn(96, 256),
+                )
+                slot.isShellShortcut -> BuiltinActionIcons.loadShellShortcutBitmap(
+                    context = context,
                     sizePx = (iconBaseSize * 1.4f).toInt().coerceIn(96, 256),
                 )
                 slot.packageName.isNotBlank() -> SearchEvoApp.instance.searchRepository.getAppIconBitmap(slot.packageName)
