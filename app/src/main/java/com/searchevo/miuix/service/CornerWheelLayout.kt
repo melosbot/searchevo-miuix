@@ -27,12 +27,12 @@ internal class CornerWheelLayout(
 
     init {
         val slots = ArrayList<OrbLayout>(count)
-        val step = diameter + 5f * density
+        val step = diameter + MIN_SAME_RING_GAP_DP * density
         val inset = halfSize + step / 2f
         var radius = firstRadius
         var ring = 0
         while (slots.size < count) {
-            val edgeAngle = asin(10f * density / radius)
+            val edgeAngle = asin(EDGE_INSET_DP * density / radius)
             val sweep = PI / 2 - 2 * edgeAngle
             val capacity = (radius * sweep / step).toInt().coerceAtLeast(1)
             // Leave unused positions empty instead of re-spacing existing targets after an edit.
@@ -47,7 +47,7 @@ internal class CornerWheelLayout(
                     radius = radius,
                 )
             }
-            radius += diameter + 10f * density
+            radius += diameter + RING_RADIAL_GAP_DP * density
             ring++
         }
         // Keep the whole fan together; compress spacing only when shifting would clip the other end.
@@ -71,5 +71,13 @@ internal class CornerWheelLayout(
             distance > minSearchDistance && distance < maxSearchDistance -> PointerEvalResult(PiePointerZone.CENTER_QUICK_SEARCH, -1)
             else -> PointerEvalResult(PiePointerZone.CANCEL_OUT_OF_RANGE, -1)
         }
+    }
+
+    companion object {
+        /** Keeps 3-5 two-ring split at default 54dp orb / 156dp radius (cliff is 15.51dp). */
+        internal const val MIN_SAME_RING_GAP_DP = 12f
+        /** Radial clear gap between inner and outer rings so selected orbs and labels do not touch. */
+        internal const val RING_RADIAL_GAP_DP = 24f
+        private const val EDGE_INSET_DP = 10f
     }
 }

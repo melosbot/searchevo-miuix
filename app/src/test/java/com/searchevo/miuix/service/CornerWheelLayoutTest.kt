@@ -7,20 +7,48 @@ import org.junit.Test
 
 class CornerWheelLayoutTest {
     @Test
-    fun `original icon centers select the same action from either corner at multiple densities`() {
-        // Centers measured inward and upward in dp, using the reference 150/210 dp rings and 50 dp icons.
-        val targets = listOf(195 to 97, 158 to 158, 97 to 195, 258 to 93, 237 to 151, 200 to 200, 151 to 237, 93 to 258)
+    fun `default eight-slot fan keeps 3-5 split with comfortable gaps and mirrored corners`() {
         for (density in listOf(1f, 2.75f, 3f)) {
             val width = (400 * density).toInt()
             val height = (800 * density).toInt()
-            val layout = CornerWheelLayout(width, height, 8, density, 156 * density, 54 * density)
-            for ((index, point) in targets.withIndex()) {
-                val x = point.first * density
-                val up = point.second * density
-                val distance = hypot(x, up)
-                assertEquals(index, layout.evaluate(layout.left, x, height - up, distance).index)
-                assertEquals(index, layout.evaluate(layout.right, width - x, height - up, distance).index)
+            val diameter = 54f * density
+            val firstRadius = 156f * density
+            val layout = CornerWheelLayout(width, height, 8, density, firstRadius, diameter)
+
+            val inner = layout.left.filter { it.ring == 0 }
+            val outer = layout.left.filter { it.ring == 1 }
+            assertEquals("inner ring should hold 3 slots", 3, inner.size)
+            assertEquals("outer ring should hold 5 slots", 5, outer.size)
+
+            // Radial gap between rings is diameter + 24dp.
+            val radialGapDp = (outer.first().radius - inner.first().radius - diameter) / density
+            assertEquals(CornerWheelLayout.RING_RADIAL_GAP_DP, radialGapDp, 0.01f)
+
+            // Adjacent orbs on both rings maintain clear spacing even when one orb scales to 1.18x.
+            for (ringOrbs in listOf(inner, outer)) {
+                for (i in 0 until ringOrbs.lastIndex) {
+                    val centerDistDp = hypot(
+                        ringOrbs[i + 1].cx - ringOrbs[i].cx,
+                        ringOrbs[i + 1].cy - ringOrbs[i].cy,
+                    ) / density
+                    assertTrue(
+                        "adjacent gap too tight at density=$density: $centerDistDp dp",
+                        centerDistDp >= 54f + 14f,
+                    )
+                }
             }
+
+            // Every slot center targets itself symmetrically from left and right corners.
+            for (index in 0 until 8) {
+                val leftOrb = layout.left[index]
+                val rightOrb = layout.right[index]
+                assertEquals(width - leftOrb.cx, rightOrb.cx, 0.01f)
+                assertEquals(leftOrb.cy, rightOrb.cy, 0.01f)
+                val dist = hypot(leftOrb.cx, height - leftOrb.cy)
+                assertEquals(index, layout.evaluate(layout.left, leftOrb.cx, leftOrb.cy, dist).index)
+                assertEquals(index, layout.evaluate(layout.right, rightOrb.cx, rightOrb.cy, dist).index)
+            }
+
             assertEquals(0.5f, layout.opacity(37.5f * density), 0.0001f)
             assertEquals(1f, layout.opacity(75f * density), 0f)
         }
