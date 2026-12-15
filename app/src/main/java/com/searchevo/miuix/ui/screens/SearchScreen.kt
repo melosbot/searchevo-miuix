@@ -54,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.searchevo.miuix.data.AppShortcutItem
 import com.searchevo.miuix.data.ContactItem
+import com.searchevo.miuix.data.CopyDirectMatch
 import com.searchevo.miuix.data.EngineTags
 import com.searchevo.miuix.data.InstalledApp
 import com.searchevo.miuix.data.LocalFileItem
@@ -69,6 +70,7 @@ import com.searchevo.miuix.data.UserSettings
 import com.searchevo.miuix.data.orderedEnabledSearchSections
 import com.searchevo.miuix.data.sortedEngines
 import com.searchevo.miuix.ui.SearchUiState
+import com.searchevo.miuix.ui.isDirectSearchUrl
 import com.searchevo.miuix.ui.components.AppIconView
 import com.searchevo.miuix.ui.components.ShortcutIconView
 import com.searchevo.miuix.ui.components.BrowserEntryResultRow
@@ -144,6 +146,7 @@ fun SearchScreen(
     onLaunchShortcut: (AppShortcutItem) -> Unit,
     onSearchEngine: (SearchEngine, String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onLaunchCopyDirect: (CopyDirectMatch) -> Unit,
     onDialPhone: (String) -> Unit,
     onOpenContactCard: (Long) -> Unit,
     onCopyText: (String, String) -> Unit,
@@ -452,7 +455,8 @@ fun SearchScreen(
             if (settings.enableClipboardHint && state.query.isBlank() && state.clipboardText.isNotBlank()) {
                 item(key = "clipboard_bar") {
                     val clip = state.clipboardText
-                    val isClipUrl = clip.startsWith("http://", true) || clip.startsWith("https://", true)
+                    val directMatch = state.clipboardDirectMatch?.takeIf { it.sourceText == clip }
+                    val isClipUrl = clip.isDirectSearchUrl(allowBareDomain = false)
                     Card(
                         modifier = cardModifier.animateItem(
                             fadeInSpec = GlassMotion.fadeIn(),
@@ -478,21 +482,53 @@ fun SearchScreen(
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        if (isClipUrl) onOpenUrl(clip) else onOpenJieba(clip)
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                EvoSymbolIcon(
-                                    symbol = if (isClipUrl) MiuixIcons.Symbol.OpenWithOtherApp else MiuixIcons.Symbol.Cut,
-                                    contentDescription = if (isClipUrl) "打开链接" else "分词",
-                                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                    size = EvoIcons.SizeRow,
-                                )
+                            if (directMatch != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onLaunchCopyDirect(directMatch) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    EvoSymbolIcon(
+                                        symbol = MiuixIcons.Symbol.OpenWithOtherApp,
+                                        contentDescription = "用${directMatch.appName}打开",
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                                        size = EvoIcons.SizeRow,
+                                    )
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .clickable { onOpenJieba(clip) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    EvoSymbolIcon(
+                                        symbol = MiuixIcons.Symbol.Cut,
+                                        contentDescription = "分词",
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                                        size = EvoIcons.SizeRow,
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            if (isClipUrl) onOpenUrl(clip) else onOpenJieba(clip)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    EvoSymbolIcon(
+                                        symbol = if (isClipUrl) MiuixIcons.Symbol.OpenWithOtherApp else MiuixIcons.Symbol.Cut,
+                                        contentDescription = if (isClipUrl) "打开链接" else "分词",
+                                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                                        size = EvoIcons.SizeRow,
+                                    )
+                                }
                             }
                         }
                     }

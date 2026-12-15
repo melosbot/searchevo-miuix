@@ -416,6 +416,11 @@ fun SearchEvoRoot(
                     },
                     onSearchEngine = viewModel::searchWithEngine,
                     onOpenUrl = { url -> viewModel.repository.openUrl(url, settings.useCustomTabs) },
+                    onLaunchCopyDirect = { match ->
+                        if (!viewModel.launchCopyDirect(match)) {
+                            showNotice("无法打开「${match.appName}」")
+                        }
+                    },
                     onDialPhone = { phone ->
                         val matched = searchState.contacts.firstOrNull { it.phone == phone || phone in it.extraPhones }
                         if (matched != null) viewModel.recordContactUse(matched.id)

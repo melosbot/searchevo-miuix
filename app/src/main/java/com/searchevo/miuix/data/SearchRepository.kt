@@ -854,6 +854,80 @@ class SearchRepository(
     private fun canDispatchConfiguredIntent(intent: Intent): Boolean = intent.selector == null &&
         intent.component?.packageName != context.packageName && intent.`package` != context.packageName
 
+    fun resolveCopyDirect(
+        text: String,
+        rules: List<CopyDirectRule> = CopyDirectRules.builtIn,
+    ): CopyDirectMatch? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return null
+        for (candidate in CopyDirectEngine.matchCandidates(trimmed, rules)) {
+            val intent = buildValidatedCopyDirectIntent(candidate) ?: continue
+            return CopyDirectMatch(
+                appName = candidate.appName,
+                packageName = candidate.packageName,
+                intent = intent,
+                sourceText = text,
+            )
+        }
+        return null
+    }
+
+    fun launchCopyDirect(match: CopyDirectMatch): Boolean {
+        val intent = Intent(match.intent).apply {
+            val stripGrants = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            flags = (flags and stripGrants.inv()) or Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        if (!canDispatchConfiguredIntent(intent)) return false
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun buildValidatedCopyDirectIntent(candidate: CopyDirectCandidate): Intent? {
+        val pkg = candidate.packageName.trim()
+        if (pkg.isEmpty() || pkg == context.packageName) return null
+        val pm = context.packageManager
+
+        val intent = if (candidate.destinationUri.isEmpty()) {
+            pm.getLaunchIntentForPackage(pkg)?.let { Intent(it) } ?: return null
+        } else {
+            val parsed = runCatching {
+                if (candidate.isIntentUri) {
+                    Intent.parseUri(candidate.destinationUri, Intent.URI_INTENT_SCHEME)
+                } else {
+                    Intent(candidate.action, Uri.parse(candidate.destinationUri))
+                }
+            }.getOrNull() ?: return null
+            parsed.setPackage(pkg)
+            candidate.extras.forEach { (k, v) -> parsed.putExtra(k, v) }
+            parsed
+        }
+
+        val stripGrants = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        intent.flags = (intent.flags and stripGrants.inv()) or Intent.FLAG_ACTIVITY_NEW_TASK
+
+        if (!canDispatchConfiguredIntent(intent)) return null
+
+        val activity = runCatching {
+            val component = intent.component
+            if (component != null) {
+                pm.getActivityInfo(component, 0)
+            } else {
+                pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
+            }
+        }.getOrNull() ?: return null
+
+        if (activity.packageName != pkg || !activity.enabled || !activity.exported) return null
+        return intent
+    }
+
     suspend fun searchWithEngine(engine: SearchEngine, query: String): Boolean {
         val trimmed = query.trim()
         if (trimmed.isNotEmpty()) {

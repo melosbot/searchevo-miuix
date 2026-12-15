@@ -91,6 +91,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.searchevo.miuix.data.AppShortcutItem
 import com.searchevo.miuix.data.ContactItem
+import com.searchevo.miuix.data.CopyDirectMatch
 import com.searchevo.miuix.data.EngineTags
 import com.searchevo.miuix.data.FloatingGlassStyle
 import com.searchevo.miuix.data.ItemDisplayMode
@@ -230,6 +231,7 @@ class OverlaySearchActivity : ComponentActivity() {
                 window.decorView.post { dispatchPendingClipboardSearch() }
             } else {
                 window.decorView.post {
+                    viewModel.refreshClipboard()
                     WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.ime())
                 }
             }
@@ -361,6 +363,7 @@ class OverlaySearchActivity : ComponentActivity() {
                         }
                     },
                     onOpenUrl = { url -> finishOnOpen(viewModel.repository.openUrl(url, settings.useCustomTabs), "无法打开网址") },
+                    onLaunchCopyDirect = { match -> finishOnOpen(viewModel.launchCopyDirect(match), "无法打开「${match.appName}」") },
                     onSearchEngine = { engine, query ->
                         lifecycleScope.launch {
                             finishOnOpen(viewModel.repository.searchWithEngine(engine, query), "无法打开「${engine.name}」")
@@ -451,6 +454,7 @@ private fun OverlayQuickSearchPanel(
     onLaunchApp: (String) -> Unit,
     onLaunchShortcut: (AppShortcutItem) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onLaunchCopyDirect: (CopyDirectMatch) -> Unit,
     onSearchEngine: (SearchEngine, String) -> Unit,
     onOpenSystemSetting: (SystemSettingItem) -> Unit,
     onOpenLocalFile: (LocalFileItem) -> Unit,
@@ -1099,6 +1103,9 @@ private fun OverlayQuickSearchPanel(
                                                 // Idle Compact Clipboard Strip
                                                 if (hasIdleClip) {
                                                     item(key = "ov_clip") {
+                                                        val directMatch = state.clipboardDirectMatch?.takeIf {
+                                                            it.sourceText == state.clipboardText
+                                                        }
                                                         FloatingInnerCard(
                                                             bgColor = innerCardBg,
                                                             borderColor = innerCardBorder,
@@ -1121,6 +1128,22 @@ private fun OverlayQuickSearchPanel(
                                                                     overflow = TextOverflow.Ellipsis,
                                                                     modifier = Modifier.weight(1f),
                                                                 )
+                                                                if (directMatch != null) {
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .size(30.dp)
+                                                                            .clip(CircleShape)
+                                                                            .clickable { onLaunchCopyDirect(directMatch) },
+                                                                        contentAlignment = Alignment.Center,
+                                                                    ) {
+                                                                        EvoSymbolIcon(
+                                                                            MiuixIcons.Symbol.OpenWithOtherApp,
+                                                                            contentDescription = "用${directMatch.appName}打开",
+                                                                            tint = fgSecondary,
+                                                                            size = EvoIcons.SizeInline,
+                                                                        )
+                                                                    }
+                                                                }
                                                                 Box(
                                                                     modifier = Modifier
                                                                         .size(30.dp)

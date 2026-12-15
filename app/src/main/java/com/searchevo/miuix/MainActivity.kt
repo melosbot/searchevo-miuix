@@ -37,6 +37,13 @@ class MainActivity : ComponentActivity() {
         window.decorView.post { viewModel.refreshClipboard() }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            window.decorView.post { viewModel.refreshClipboard() }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

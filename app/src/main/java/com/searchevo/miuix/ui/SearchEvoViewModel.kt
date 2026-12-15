@@ -15,6 +15,7 @@ import com.searchevo.miuix.data.BackupManager
 import com.searchevo.miuix.data.BrowserEntry
 import com.searchevo.miuix.data.BrowserSyncResult
 import com.searchevo.miuix.data.ContactItem
+import com.searchevo.miuix.data.CopyDirectMatch
 import com.searchevo.miuix.data.EdgeConfig
 import com.searchevo.miuix.data.EngineTags
 import com.searchevo.miuix.data.InstalledApp
@@ -84,6 +85,7 @@ data class SearchUiState(
     val systemSettings: List<SystemSettingItem> = emptyList(),
     val localFiles: List<LocalFileItem> = emptyList(),
     val clipboardText: String = "",
+    val clipboardDirectMatch: CopyDirectMatch? = null,
     val isLoadingApps: Boolean = true,
 )
 
@@ -109,6 +111,7 @@ class SearchEvoViewModel : ViewModel() {
     private val asyncResults = MutableStateFlow(AsyncResults())
     private val refreshVersion = MutableStateFlow(0)
     private val _clipboardText = MutableStateFlow("")
+    private val _clipboardDirectMatch = MutableStateFlow<CopyDirectMatch?>(null)
     private val _allBrowserEntries = MutableStateFlow<List<BrowserEntry>>(emptyList())
     private val _isSyncingBrowser = MutableStateFlow(false)
     private val _browserSyncNotice = MutableStateFlow("")
@@ -138,9 +141,12 @@ class SearchEvoViewModel : ViewModel() {
 
     private val browserMetaFlow = combine(_allBrowserEntries, _isSyncingBrowser, _browserSyncNotice, ::BrowserMeta)
     private val shortcutScanMetaFlow = combine(_isScanningShortcuts, _shortcutScanNotice, ::ShortcutScanMeta)
+    private val clipboardMetaFlow = combine(_clipboardText, _clipboardDirectMatch) { text, match ->
+        text to match?.takeIf { it.sourceText == text }
+    }
     private val metaFlow = combine(
         asyncResults,
-        _clipboardText,
+        clipboardMetaFlow,
         browserMetaFlow,
         shortcutScanMetaFlow,
         ::MetaBundle,
@@ -148,7 +154,7 @@ class SearchEvoViewModel : ViewModel() {
 
     private data class MetaBundle(
         val async: AsyncResults,
-        val clipboardText: String,
+        val clipboard: Pair<String, CopyDirectMatch?>,
         val browser: BrowserMeta,
         val shortcutScan: ShortcutScanMeta,
     )
@@ -338,7 +344,8 @@ class SearchEvoViewModel : ViewModel() {
             smsList = if (smsEnabled) currentAsync?.sms.orEmpty() else emptyList(),
             systemSettings = matchedSettings,
             localFiles = if (filesEnabled) currentAsync?.files.orEmpty() else emptyList(),
-            clipboardText = if (slice.enableClipboardHint) meta.clipboardText else "",
+            clipboardText = if (slice.enableClipboardHint) meta.clipboard.first else "",
+            clipboardDirectMatch = if (slice.enableClipboardHint) meta.clipboard.second else null,
             isLoadingApps = rawApps == null,
         )
     }
@@ -367,6 +374,29 @@ class SearchEvoViewModel : ViewModel() {
                     asyncResults.value = AsyncResults(q, tab, contacts, sms, files)
                 }
         }
+
+        viewModelScope.launch {
+            combine(
+                _clipboardText,
+                settings.map { it.enableClipboardHint }.distinctUntilChanged(),
+                repository.rawAppCatalog,
+            ) { clip, enabled, _ -> clip to enabled }
+                .collectLatest { (clip, enabled) ->
+                    if (!enabled || clip.isBlank()) {
+                        _clipboardDirectMatch.value = null
+                        return@collectLatest
+                    }
+                    if (_clipboardDirectMatch.value?.sourceText != clip) {
+                        _clipboardDirectMatch.value = null
+                    }
+                    val resolved = withContext(Dispatchers.IO) {
+                        repository.resolveCopyDirect(clip)
+                    }
+                    if (_clipboardText.value == clip) {
+                        _clipboardDirectMatch.value = resolved
+                    }
+                }
+        }
     }
 
     fun setQuery(value: String) {
@@ -378,8 +408,14 @@ class SearchEvoViewModel : ViewModel() {
     }
 
     fun refreshClipboard() {
-        _clipboardText.value = repository.readClipboardText()
+        val next = repository.readClipboardText()
+        if (next != _clipboardText.value) {
+            _clipboardDirectMatch.value = null
+            _clipboardText.value = next
+        }
     }
+
+    fun launchCopyDirect(match: CopyDirectMatch): Boolean = repository.launchCopyDirect(match)
 
     fun refreshAppUsage() {
         viewModelScope.launch { repository.recentAppUsage.refresh() }
