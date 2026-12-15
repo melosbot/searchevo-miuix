@@ -94,10 +94,20 @@ data class WheelSlotItem(
     val publishedShortcutId: String = "",
     val shortcutType: ShortcutType = ShortcutType.URI,
     val shellCommand: String = "",
-)
+    val children: List<WheelSlotItem> = emptyList(),
+) {
+    companion object {
+        const val MAX_WHEEL_SLOTS = 8
+        const val MAX_WHEEL_CHILDREN = 8
+        const val MIN_CHILDREN_FOR_SUBMENU = 2
+    }
+}
 
 internal val WheelSlotItem.isShellShortcut: Boolean
     get() = type == WheelSlotType.SHORTCUT && shortcutType == ShortcutType.SHELL
+
+internal val WheelSlotItem.hasSubmenu: Boolean
+    get() = children.size >= WheelSlotItem.MIN_CHILDREN_FOR_SUBMENU
 
 internal fun AppShortcutItem.toWheelSlot(): WheelSlotItem = WheelSlotItem(
     id = "",
@@ -288,6 +298,10 @@ data class EdgeConfig(
     val wheelTransparentOrbs: Boolean = false,
     /** Hide center deadzone orb so thumb isn't visually obstructed (release inside deadzone still opens Quick Search) */
     val wheelHideCenterHub: Boolean = true,
+    /** Enable hold-to-expand level-2 submenu on wheel slots with >= 2 children */
+    val wheelSubmenuEnabled: Boolean = true,
+    /** Hold duration before expanding level-2 submenu (300..1200ms) */
+    val wheelSubmenuHoldMs: Int = DEFAULT_SUBMENU_HOLD_MS,
     /** Default 0f = completely invisible on screen */
     val handleAlpha: Float = 0f,
     val previewVisible: Boolean = false,
@@ -306,6 +320,7 @@ data class EdgeConfig(
         cornerHorizontalHeightDp = cornerHorizontalHeightDp.coerceIn(CORNER_HORIZONTAL_HEIGHT_DP),
         cornerVerticalWidthDp = cornerVerticalWidthDp.coerceIn(CORNER_VERTICAL_WIDTH_DP),
         cornerVerticalHeightDp = cornerVerticalHeightDp.coerceIn(CORNER_VERTICAL_HEIGHT_DP),
+        wheelSubmenuHoldMs = wheelSubmenuHoldMs.coerceIn(SUBMENU_HOLD_MS_RANGE),
     )
 
     companion object {
@@ -314,6 +329,10 @@ data class EdgeConfig(
         val CORNER_HORIZONTAL_HEIGHT_DP = 4..40
         val CORNER_VERTICAL_WIDTH_DP = 3..30
         val CORNER_VERTICAL_HEIGHT_DP = 44..400
+        val SUBMENU_HOLD_MS_RANGE = 300..1200
+        const val DEFAULT_SUBMENU_HOLD_MS = 600
+        const val SUBMENU_ARM_DISTANCE_DP = 16f
+        const val SUBMENU_HOLD_PROGRESS_DELAY_MS = 120L
     }
 }
 

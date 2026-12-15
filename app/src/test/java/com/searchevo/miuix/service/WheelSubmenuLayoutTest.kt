@@ -1,0 +1,104 @@
+package com.searchevo.miuix.service
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.hypot
+
+class WheelSubmenuLayoutTest {
+
+    @Test
+    fun `two to eight children fit on screen and remain targetable across widths, densities, and orb sizes`() {
+        val widths = listOf(280, 320, 400)
+        val densities = listOf(1f, 2.75f, 3f)
+        val diametersDp = listOf(42f, 54f, 68f)
+
+        for (widthDp in widths) {
+            for (density in densities) {
+                val widthPx = (widthDp * density).toInt()
+                val heightPx = (780 * density).toInt()
+                for (diamDp in diametersDp) {
+                    val diameterPx = diamDp * density
+                    val entryPoints = listOf(
+                        // Bottom-left corner inner & outer orbs, bottom-right, mid-left, top-edge side orb
+                        (widthDp * 0.25f) * density to (heightPx - 140f * density),
+                        (widthDp - diamDp / 2f) * density to (heightPx - 120f * density),
+                        (diamDp / 2f) * density to (heightPx * 0.5f),
+                        (diamDp / 2f) * density to (-10f * density), // off-screen side-wheel entry orb
+                    )
+                    for ((entryCx, entryCy) in entryPoints) {
+                        for (count in listOf(2, 4, 6, 8)) {
+                            val layout = WheelSubmenuLayout.compute(
+                                screenWidth = widthPx,
+                                screenHeight = heightPx,
+                                density = density,
+                                entryCx = entryCx,
+                                entryCy = entryCy,
+                                entryDiameter = diameterPx,
+                                count = count,
+                            )
+                            assertEquals(count, layout.orbs.size)
+                            val childHalf = layout.childDiameter / 2f
+                            for (orb in layout.orbs) {
+                                assertTrue(
+                                    "child x out of bounds: w=$widthDp d=$diamDp count=$count cx=${orb.cx}",
+                                    orb.cx in (childHalf - 1f)..(widthPx - childHalf + 1f),
+                                )
+                                assertTrue(
+                                    "child y out of bounds: w=$widthDp d=$diamDp count=$count cy=${orb.cy}",
+                                    orb.cy in (childHalf - 1f)..(heightPx - childHalf + 1f),
+                                )
+                                val eval = WheelSubmenuLayout.evaluate(
+                                    layout = layout,
+                                    entryCx = entryCx,
+                                    entryCy = entryCy,
+                                    entryRadius = diameterPx / 2f,
+                                    originX = entryCx,
+                                    originY = entryCy,
+                                    armDistancePx = 16f * density,
+                                    x = orb.cx,
+                                    y = orb.cy,
+                                )
+                                assertEquals(PieWheelOverlayView.PiePointerZone.SLOT, eval.zone)
+                                assertEquals(orb.index, eval.index)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `origin deadzone, entry orb body, and blank areas always cancel and never return center quick search`() {
+        val layout = WheelSubmenuLayout.compute(
+            screenWidth = 400,
+            screenHeight = 800,
+            density = 1f,
+            entryCx = 160f,
+            entryCy = 640f,
+            entryDiameter = 54f,
+            count = 5,
+        )
+        // Origin deadzone (< 16dp)
+        val atOrigin = WheelSubmenuLayout.evaluate(layout, 160f, 640f, 27f, 165f, 640f, 16f, 175f, 640f)
+        assertEquals(PieWheelOverlayView.PiePointerZone.CANCEL_OUT_OF_RANGE, atOrigin.zone)
+        assertEquals(-1, atOrigin.index)
+
+        // Entry orb body outside origin deadzone (e.g., origin was near edge of entry orb)
+        val onEntry = WheelSubmenuLayout.evaluate(layout, 160f, 640f, 27f, 185f, 640f, 16f, 155f, 640f)
+        assertEquals(PieWheelOverlayView.PiePointerZone.CANCEL_OUT_OF_RANGE, onEntry.zone)
+        assertEquals(-1, onEntry.index)
+
+        // Blank area (including old corner quick-search hub at (75, 725))
+        val atHub = WheelSubmenuLayout.evaluate(layout, 160f, 640f, 27f, 160f, 640f, 16f, 75f, 725f)
+        assertEquals(PieWheelOverlayView.PiePointerZone.CANCEL_OUT_OF_RANGE, atHub.zone)
+        assertNotEquals(PieWheelOverlayView.PiePointerZone.CENTER_QUICK_SEARCH, atHub.zone)
+
+        // Every child is separated from the entry orb center
+        for (orb in layout.orbs) {
+            assertTrue(hypot(orb.cx - 160f, orb.cy - 640f) >= 27f + layout.childDiameter / 2f)
+        }
+    }
+}

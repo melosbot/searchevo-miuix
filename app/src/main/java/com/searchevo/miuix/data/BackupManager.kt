@@ -63,7 +63,17 @@ object BackupManager {
             val portableSettings = settings.copy(
                 engines = settings.engines.map { it.copy(customIconPath = collectIcon(it.customIconPath)) },
                 shortcuts = settings.shortcuts.map { it.copy(customIconPath = collectIcon(it.customIconPath)) },
-                wheelSlots = settings.wheelSlots.map { it.copy(customIconPath = collectIcon(it.customIconPath)) },
+                wheelSlots = settings.wheelSlots.map { slot ->
+                    slot.copy(
+                        customIconPath = collectIcon(slot.customIconPath),
+                        children = slot.children.take(WheelSlotItem.MAX_WHEEL_CHILDREN).map { child ->
+                            child.copy(
+                                customIconPath = collectIcon(child.customIconPath),
+                                children = emptyList(),
+                            )
+                        },
+                    )
+                },
             )
 
             val settingsJson = json.encodeToString(UserSettings.serializer(), portableSettings)
@@ -180,7 +190,21 @@ object BackupManager {
             shortcuts = parsed.shortcuts.filterNot { !it.isShellShortcut && it.uri.isCommandShortcut() }
                 .map { it.copy(customIconPath = resolveIcon(it.customIconPath)) },
             wheelSlots = parsed.wheelSlots.filterNot { !it.isShellShortcut && it.uri.isCommandShortcut() }
-                .map { it.copy(customIconPath = resolveIcon(it.customIconPath)) },
+                .take(WheelSlotItem.MAX_WHEEL_SLOTS)
+                .map { slot ->
+                    slot.copy(
+                        customIconPath = resolveIcon(slot.customIconPath),
+                        children = slot.children
+                            .filterNot { !it.isShellShortcut && it.uri.isCommandShortcut() }
+                            .take(WheelSlotItem.MAX_WHEEL_CHILDREN)
+                            .map { child ->
+                                child.copy(
+                                    customIconPath = resolveIcon(child.customIconPath),
+                                    children = emptyList(),
+                                )
+                            },
+                    )
+                },
         )
         return BackupImportSummary(
             success = true,

@@ -1,12 +1,14 @@
 package com.searchevo.miuix.service
 
 import android.graphics.Rect
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import com.searchevo.miuix.MainActivity
 import com.searchevo.miuix.OverlaySearchActivity
+import com.searchevo.miuix.ScreenContentActivity
 import com.searchevo.miuix.data.EdgeConfig
 import com.searchevo.miuix.data.EdgeTriggerAction
 import com.searchevo.miuix.data.EdgeTriggerMode
@@ -28,7 +30,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
+import org.robolectric.shadows.ShadowLooper
 import org.robolectric.shadows.ShadowWindowManagerImpl
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, qualifiers = "w400dp-h800dp-mdpi")
@@ -36,7 +40,8 @@ import org.robolectric.shadows.ShadowWindowManagerImpl
 class EdgeHandleControllerTest {
     private val app = RuntimeEnvironment.getApplication()
     private val wm = app.getSystemService(WindowManager::class.java)
-    private val controller = EdgeHandleController(app, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+    private var fakeClockMs = 1_000L
+    private val controller = EdgeHandleController(app, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) { fakeClockMs }
     private val config = EdgeConfig(overlayEnabled = true, hapticFeedback = false)
     private val views get() = (shadowOf(wm) as ShadowWindowManagerImpl).views
     private val wheels get() = views.filterIsInstance<PieWheelOverlayView>()
@@ -298,5 +303,91 @@ class EdgeHandleControllerTest {
                 assertEquals(if (exclude) listOf(rect) else emptyList(), corner.systemGestureExclusionRects)
             }
         }
+    }
+
+    @Test
+    fun `corner stationary hold expands submenu in single window, executes child, and cancels at origin or center`() {
+        val children = listOf(
+            WheelSlotItem("c0", "取词", WheelSlotType.BUILTIN, EdgeTriggerAction.SCREEN_CONTENT, customIconPath = "missing.png"),
+            WheelSlotItem("c1", "主界面", WheelSlotType.BUILTIN, EdgeTriggerAction.MAIN_APP, customIconPath = "missing.png"),
+        )
+        val slotsWithSubmenu = slots.mapIndexed { idx, slot ->
+            if (idx == 1) slot.copy(children = children) else slot
+        }
+        controller.applyConfig(config.copy(wheelSubmenuEnabled = true, wheelSubmenuHoldMs = 600), slotsWithSubmenu)
+        val prepared = wheels.single()
+        val handle = handleAt(5, 795)
+
+        // 1. Fast release before holdMs still executes Level-1 parent action (MAIN_APP).
+        handle.touch(MotionEvent.ACTION_DOWN, 5, 795)
+        handle.touch(MotionEvent.ACTION_MOVE, 160, 640)
+        assertTrue(controller.hasPendingHoldTimer)
+        assertFalse(prepared.isSubmenuActive)
+        handle.touch(MotionEvent.ACTION_UP, 160, 640)
+        assertFalse(controller.hasPendingHoldTimer)
+        assertEquals(MainActivity::class.java.name, shadowOf(app).nextStartedActivity?.component?.className)
+
+        // 2. Stationary hold for 600ms expands submenu in the SAME window, selecting child 0 executes SCREEN_CONTENT.
+        handle.touch(MotionEvent.ACTION_DOWN, 5, 795)
+        handle.touch(MotionEvent.ACTION_MOVE, 160, 640)
+        assertEquals(1, wheels.size)
+        repeat(40) {
+            fakeClockMs += 20L
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(20))
+        }
+        assertSame(prepared, wheel)
+        assertEquals(1, wheels.size)
+        assertTrue("submenu should expand after stationary hold", prepared.isSubmenuActive)
+        assertEquals(1f, prepared.alpha, 0f)
+        assertFalse(controller.hasPendingHoldTimer)
+
+        val child0 = prepared.activeSubmenuLayout!!.orbs[0]
+        handle.touch(MotionEvent.ACTION_MOVE, child0.cx.toInt(), child0.cy.toInt())
+        assertEquals(0, prepared.submenuSelectedIndex)
+        handle.touch(MotionEvent.ACTION_UP, child0.cx.toInt(), child0.cy.toInt())
+        assertEquals(ScreenContentActivity::class.java.name, shadowOf(app).nextStartedActivity?.component?.className)
+        assertNull(wheel)
+        assertFalse(prepared.isSubmenuActive)
+
+        // 3. Releasing at origin deadzone or Level-2 center cancels without launching quick search or parent.
+        for ((releaseX, releaseY) in listOf(160 to 640, 75 to 725)) {
+            handle.touch(MotionEvent.ACTION_DOWN, 5, 795)
+            handle.touch(MotionEvent.ACTION_MOVE, 160, 640)
+            repeat(40) {
+                fakeClockMs += 20L
+                ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(20))
+            }
+            assertTrue(prepared.isSubmenuActive)
+            handle.touch(MotionEvent.ACTION_UP, releaseX, releaseY)
+            assertNull("Level-2 origin/center release must cancel", shadowOf(app).nextStartedActivity)
+            assertNull(wheel)
+        }
+    }
+
+    @Test
+    fun `cancel, second pointer, and sleep leave no pending hold timers`() {
+        val children = listOf(
+            WheelSlotItem("c0", "取词", WheelSlotType.BUILTIN, EdgeTriggerAction.SCREEN_CONTENT, customIconPath = "missing.png"),
+            WheelSlotItem("c1", "主界面", WheelSlotType.BUILTIN, EdgeTriggerAction.MAIN_APP, customIconPath = "missing.png"),
+        )
+        val slotsWithSubmenu = slots.mapIndexed { idx, slot ->
+            if (idx == 1) slot.copy(children = children) else slot
+        }
+        controller.applyConfig(config, slotsWithSubmenu)
+        val handle = handleAt(5, 795)
+
+        handle.touch(MotionEvent.ACTION_DOWN, 5, 795)
+        handle.touch(MotionEvent.ACTION_MOVE, 160, 640)
+        assertTrue(controller.hasPendingHoldTimer)
+        handle.touch(MotionEvent.ACTION_POINTER_DOWN, 160, 640)
+        assertFalse(controller.hasPendingHoldTimer)
+        assertNull(wheel)
+
+        handle.touch(MotionEvent.ACTION_DOWN, 5, 795)
+        handle.touch(MotionEvent.ACTION_MOVE, 160, 640)
+        assertTrue(controller.hasPendingHoldTimer)
+        controller.setScreenInteractive(false)
+        assertFalse(controller.hasPendingHoldTimer)
+        assertTrue(views.isEmpty())
     }
 }

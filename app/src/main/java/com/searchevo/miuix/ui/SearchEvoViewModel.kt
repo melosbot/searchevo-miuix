@@ -637,6 +637,22 @@ class SearchEvoViewModel : ViewModel() {
         viewModelScope.launch { store.updateWheelSlotIcon(id, iconPath) }
     }
 
+    fun addWheelChild(parentId: String, child: WheelSlotItem) {
+        viewModelScope.launch { store.addWheelChild(parentId, child) }
+    }
+
+    fun removeWheelChild(parentId: String, childId: String) {
+        viewModelScope.launch { store.removeWheelChild(parentId, childId) }
+    }
+
+    fun setWheelChildrenOrder(parentId: String, order: List<WheelSlotItem>) {
+        viewModelScope.launch { store.setWheelChildrenOrder(parentId, order) }
+    }
+
+    fun updateWheelChildIcon(parentId: String, childId: String, iconPath: String) {
+        viewModelScope.launch { store.updateWheelChildIcon(parentId, childId, iconPath) }
+    }
+
     fun setUseCustomTabs(enabled: Boolean) {
         viewModelScope.launch { store.setUseCustomTabs(enabled) }
     }

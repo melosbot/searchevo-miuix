@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -41,6 +42,7 @@ import com.searchevo.miuix.data.ShortcutLaunchResult
 import com.searchevo.miuix.data.ShortcutType
 import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.WheelSlotType
+import com.searchevo.miuix.data.hasSubmenu
 import com.searchevo.miuix.data.isPublishedDynamicShortcut
 import com.searchevo.miuix.data.isShellShortcut
 import com.searchevo.miuix.ui.shortcutLaunchFailureMessage
@@ -58,7 +60,10 @@ import kotlin.math.roundToInt
 class EdgeHandleController(
     private val context: Context,
     private val windowType: Int,
+    private val clock: () -> Long = SystemClock::uptimeMillis,
 ) {
+    private enum class HapticStrength { LIGHT, MEDIUM, STRONG }
+
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val attachedViews = mutableListOf<View>()
     private var activeHandle: View? = null
@@ -69,6 +74,12 @@ class EdgeHandleController(
     private var lastConfig: EdgeConfig? = null
     private var lastOrientation: Int = android.content.res.Configuration.ORIENTATION_UNDEFINED
     private var lastGlassStyle: FloatingGlassStyle = FloatingGlassStyle()
+    private val submenuState = WheelSubmenuState()
+    private val holdHandler = Handler(Looper.getMainLooper())
+    private var holdRunnable: Runnable? = null
+
+    internal val hasPendingHoldTimer: Boolean
+        get() = holdRunnable != null
 
     @Volatile
     private var screenInteractive: Boolean = true
@@ -188,6 +199,7 @@ class EdgeHandleController(
             isLeft = isLeft,
             anchorX = if (isLeft) inset else screenW - inset,
             anchorY = downY.coerceIn(screenH * 0.16f, screenH * 0.88f),
+            screenBounds = Rect(0, 0, screenW, screenH),
         )
     }
 
@@ -197,6 +209,7 @@ class EdgeHandleController(
         anchorX: Float = 0f,
         anchorY: Float = 0f,
         cornerBounds: Rect? = null,
+        screenBounds: Rect? = cornerBounds,
     ): PieWheelOverlayView? {
         val wheel = PieWheelOverlayView(
             context = context,
@@ -212,6 +225,7 @@ class EdgeHandleController(
             transparentOrbs = config.wheelTransparentOrbs,
             hideCenterHub = config.wheelHideCenterHub,
             glassStyle = lastGlassStyle,
+            screenBounds = screenBounds,
         )
         val useBlur = lastGlassStyle.enableGlassBlur &&
             lastGlassStyle.bgBlurMode != OverlayBackgroundBlurMode.NONE &&
@@ -220,6 +234,7 @@ class EdgeHandleController(
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED else 0) or
             (if (useBlur) WindowManager.LayoutParams.FLAG_BLUR_BEHIND else 0)
 
         val params = WindowManager.LayoutParams(
@@ -232,7 +247,7 @@ class EdgeHandleController(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
-            if (cornerBounds != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setFitInsetsTypes(0)
             }
             if (useBlur && cornerBounds == null) blurBehindRadius = maxBlurRadius()
@@ -259,13 +274,78 @@ class EdgeHandleController(
     private data class WheelDismissResult(
         val zone: PieWheelOverlayView.PiePointerZone,
         val slot: WheelSlotItem?,
+        val wasSubmenu: Boolean,
     )
 
+    private fun cancelHoldTimer() {
+        holdRunnable?.let(holdHandler::removeCallbacks)
+        holdRunnable = null
+    }
+
+    private fun scheduleHoldTick(
+        wheel: PieWheelOverlayView,
+        config: EdgeConfig,
+        isCorner: Boolean,
+    ) {
+        cancelHoldTimer()
+        if (!submenuState.isHoldPending) return
+        val delay = submenuState.nextTickDelayMs(clock(), config.wheelSubmenuHoldMs) ?: return
+        val runnable = object : Runnable {
+            override fun run() {
+                holdRunnable = null
+                if (activeWheelView !== wheel || submenuState.mode != WheelSubmenuMode.LEVEL_1) return
+                val transition = submenuState.onTick(clock(), config.wheelSubmenuHoldMs)
+                applySubmenuTransition(wheel, config, isCorner, transition)
+            }
+        }
+        holdRunnable = runnable
+        holdHandler.postDelayed(runnable, delay)
+    }
+
+    private fun applySubmenuTransition(
+        wheel: PieWheelOverlayView,
+        config: EdgeConfig,
+        isCorner: Boolean,
+        transition: WheelSubmenuState.Transition,
+    ) {
+        when (transition) {
+            is WheelSubmenuState.Transition.Expanded -> {
+                cancelHoldTimer()
+                if (wheel.enterSubmenu(transition.parentIndex, transition.originX, transition.originY)) {
+                    if (isCorner) syncCornerBlur(wheel)
+                    vibrate(config.hapticFeedback, HapticStrength.MEDIUM)
+                }
+            }
+            WheelSubmenuState.Transition.ProgressChanged -> {
+                wheel.setHoldIndicator(
+                    slotIndex = submenuState.holdSlotIndex,
+                    progress = submenuState.holdProgress,
+                    visible = submenuState.showHoldProgress,
+                )
+                scheduleHoldTick(wheel, config, isCorner)
+            }
+            WheelSubmenuState.Transition.None -> {
+                if (submenuState.isHoldPending) {
+                    scheduleHoldTick(wheel, config, isCorner)
+                } else {
+                    cancelHoldTimer()
+                }
+            }
+        }
+    }
+
     private fun dismissWheel(): WheelDismissResult? {
-        val wheel = activeWheelView ?: return null
+        cancelHoldTimer()
+        val wheel = activeWheelView ?: run {
+            submenuState.reset()
+            return null
+        }
+        val wasSubmenu = wheel.isSubmenuActive
         val zone = wheel.pointerZone
         val chosen = wheel.getSelectedSlot()
         activeWheelView = null
+        submenuState.reset()
+        wheel.resetGesture()
         if (wheel === cornerWheel) {
             wheel.visibility = View.GONE
             wheel.alpha = 0f
@@ -273,7 +353,7 @@ class EdgeHandleController(
         } else {
             runCatching { windowManager.removeViewImmediate(wheel) }
         }
-        return WheelDismissResult(zone, chosen)
+        return WheelDismissResult(zone, chosen, wasSubmenu)
     }
 
     private fun addHandleView(
@@ -359,6 +439,7 @@ class EdgeHandleController(
     private fun gestureListener(config: EdgeConfig, isLeft: Boolean, isCorner: Boolean): View.OnTouchListener {
         val density = context.resources.displayMetrics.density
         val wheelActivateSlop = if (isCorner) 0f else config.wheelTriggerSlopDp.coerceIn(4, 24) * density
+        val submenuArmDistancePx = EdgeConfig.SUBMENU_ARM_DISTANCE_DP * density
         val shortThreshold = 22f * density
         val verticalThreshold = 26f * density
         val longThreshold = 90f * density
@@ -379,6 +460,8 @@ class EdgeHandleController(
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    cancelHoldTimer()
+                    submenuState.reset()
                     downX = event.rawX
                     downY = event.rawY
                     triggered = false
@@ -398,20 +481,45 @@ class EdgeHandleController(
                             if (isCorner) {
                                 activeWheelView = cornerWheel?.apply { beginCorner(isLeft) }
                             } else {
-                                vibrate(config.hapticFeedback, strong = false)
+                                vibrate(config.hapticFeedback, HapticStrength.LIGHT)
                                 showSideWheel(config, isLeft, downY)
                             }
                         }
                         activeWheelView?.let { wheel ->
-                            val changed = wheel.updatePointer(event.rawX, event.rawY, distance)
-                            if (isCorner) syncCornerBlur(wheel)
-                            if (changed) vibrate(config.hapticFeedback, strong = false)
+                            if (submenuState.mode == WheelSubmenuMode.LEVEL_2 && wheel.isSubmenuActive) {
+                                val changed = wheel.updateSubmenuPointer(event.rawX, event.rawY, submenuArmDistancePx)
+                                submenuState.updateLevel2Selection(wheel.submenuSelectedIndex)
+                                if (changed) vibrate(config.hapticFeedback, HapticStrength.LIGHT)
+                            } else {
+                                val changed = wheel.updatePointer(event.rawX, event.rawY, distance)
+                                if (isCorner) syncCornerBlur(wheel)
+                                if (changed) vibrate(config.hapticFeedback, HapticStrength.LIGHT)
+
+                                val slotIndex = if (wheel.pointerZone == PieWheelOverlayView.PiePointerZone.SLOT) {
+                                    wheel.selectedIndex
+                                } else {
+                                    -1
+                                }
+                                val slot = currentWheelSlots.getOrNull(slotIndex)
+                                val nearEnough = isCorner || wheel.isPointerNearOrb(slotIndex, event.rawX, event.rawY)
+                                val canExpand = slot?.hasSubmenu == true && nearEnough
+                                val transition = submenuState.onLevel1Pointer(
+                                    slotIndex = slotIndex,
+                                    canExpand = canExpand,
+                                    pointerX = event.rawX,
+                                    pointerY = event.rawY,
+                                    nowMs = clock(),
+                                    enabled = config.wheelSubmenuEnabled,
+                                    holdMs = config.wheelSubmenuHoldMs,
+                                )
+                                applySubmenuTransition(wheel, config, isCorner, transition)
+                            }
                         }
                     } else if (!triggered && !isCorner) {
                         val inwardDx = if (isLeft) dx else -dx
                         if (inwardDx > longThreshold && abs(dy) < inwardDx * 1.4f && config.longSwipeAction != EdgeTriggerAction.NONE) {
                             triggered = true
-                            vibrate(config.hapticFeedback, strong = true)
+                            vibrate(config.hapticFeedback, HapticStrength.STRONG)
                             dispatchAction(context, config.longSwipeAction)
                         }
                     }
@@ -419,29 +527,49 @@ class EdgeHandleController(
                 }
                 MotionEvent.ACTION_UP -> {
                     activeHandle = null
+                    cancelHoldTimer()
                     if (config.triggerMode == EdgeTriggerMode.PIE_WHEEL) {
                         val distance = hypot(event.rawX - downX, event.rawY - downY)
-                        if (tapCandidate && (isCorner || !wheelShown) && distance < tapSlop) {
+                        if (tapCandidate && submenuState.mode == WheelSubmenuMode.LEVEL_1 && (isCorner || !wheelShown) && distance < tapSlop) {
                             dismissWheel()
-                            vibrate(config.hapticFeedback, strong = false)
+                            vibrate(config.hapticFeedback, HapticStrength.LIGHT)
                             dispatchAction(context, config.shortSwipeAction)
                         } else if (wheelShown) {
-                            // UP may cross a slot or the cancel boundary after the last MOVE.
-                            activeWheelView?.updatePointer(event.rawX, event.rawY, distance)
+                            val wheel = activeWheelView
+                            if (wheel != null) {
+                                if (submenuState.mode == WheelSubmenuMode.LEVEL_2 && wheel.isSubmenuActive) {
+                                    wheel.updateSubmenuPointer(event.rawX, event.rawY, submenuArmDistancePx)
+                                } else {
+                                    // Never expand into Level 2 on UP; finalize Level 1 directly.
+                                    wheel.updatePointer(event.rawX, event.rawY, distance)
+                                }
+                            }
                             val result = dismissWheel()
-                            when (result?.zone) {
-                                PieWheelOverlayView.PiePointerZone.SLOT -> {
+                            when {
+                                result == null -> Unit
+                                result.wasSubmenu -> {
+                                    // Level 2 disables center quick search; only valid child slots execute.
+                                    if (result.zone == PieWheelOverlayView.PiePointerZone.SLOT) {
+                                        result.slot?.let { childSlot ->
+                                            vibrate(config.hapticFeedback, HapticStrength.STRONG)
+                                            dispatchWheelSlot(context, childSlot)
+                                        }
+                                    }
+                                }
+                                result.zone == PieWheelOverlayView.PiePointerZone.SLOT -> {
                                     result.slot?.let { slot ->
-                                        vibrate(config.hapticFeedback, strong = true)
+                                        vibrate(config.hapticFeedback, HapticStrength.STRONG)
                                         dispatchWheelSlot(context, slot)
                                     }
                                 }
-                                PieWheelOverlayView.PiePointerZone.CENTER_QUICK_SEARCH -> {
-                                    vibrate(config.hapticFeedback, strong = true)
+                                result.zone == PieWheelOverlayView.PiePointerZone.CENTER_QUICK_SEARCH -> {
+                                    vibrate(config.hapticFeedback, HapticStrength.STRONG)
                                     dispatchAction(context, EdgeTriggerAction.OVERLAY_SEARCH)
                                 }
-                                PieWheelOverlayView.PiePointerZone.CANCEL_OUT_OF_RANGE, null -> Unit
+                                else -> Unit
                             }
+                        } else {
+                            submenuState.reset()
                         }
                     } else if (!triggered) {
                         val dx = event.rawX - downX
@@ -452,25 +580,25 @@ class EdgeHandleController(
                         if (isCorner) {
                             val isCornerSwipe = inwardDx >= 14f * density && -dy >= 12f * density && inwardDx >= -dy * 0.45f
                             if ((isCornerSwipe || (config.allowTapTrigger && dist < tapSlop)) && config.cornerAction != EdgeTriggerAction.NONE) {
-                                vibrate(config.hapticFeedback, strong = false)
+                                vibrate(config.hapticFeedback, HapticStrength.LIGHT)
                                 dispatchAction(context, config.cornerAction)
                             }
                         } else {
                             when {
                                 dy < -verticalThreshold && abs(dy) > abs(dx) * 1.1f && config.swipeUpAction != EdgeTriggerAction.NONE -> {
-                                    vibrate(config.hapticFeedback, strong = false)
+                                    vibrate(config.hapticFeedback, HapticStrength.LIGHT)
                                     dispatchAction(context, config.swipeUpAction)
                                 }
                                 dy > verticalThreshold && abs(dy) > abs(dx) * 1.1f && config.swipeDownAction != EdgeTriggerAction.NONE -> {
-                                    vibrate(config.hapticFeedback, strong = false)
+                                    vibrate(config.hapticFeedback, HapticStrength.LIGHT)
                                     dispatchAction(context, config.swipeDownAction)
                                 }
                                 inwardDx > shortThreshold && config.shortSwipeAction != EdgeTriggerAction.NONE -> {
-                                    vibrate(config.hapticFeedback, strong = false)
+                                    vibrate(config.hapticFeedback, HapticStrength.LIGHT)
                                     dispatchAction(context, config.shortSwipeAction)
                                 }
                                 config.allowTapTrigger && dist < tapSlop && config.shortSwipeAction != EdgeTriggerAction.NONE -> {
-                                    vibrate(config.hapticFeedback, strong = false)
+                                    vibrate(config.hapticFeedback, HapticStrength.LIGHT)
                                     dispatchAction(context, config.shortSwipeAction)
                                 }
                             }
@@ -501,7 +629,7 @@ class EdgeHandleController(
         }
     }
 
-    private fun vibrate(enabled: Boolean, strong: Boolean) {
+    private fun vibrate(enabled: Boolean, strength: HapticStrength) {
         if (!enabled) return
         runCatching {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -511,10 +639,19 @@ class EdgeHandleController(
                 context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             } ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val effect = if (strong) VibrationEffect.EFFECT_HEAVY_CLICK else VibrationEffect.EFFECT_TICK
+                val effect = when (strength) {
+                    HapticStrength.LIGHT -> VibrationEffect.EFFECT_TICK
+                    HapticStrength.MEDIUM -> VibrationEffect.EFFECT_CLICK
+                    HapticStrength.STRONG -> VibrationEffect.EFFECT_HEAVY_CLICK
+                }
                 vibrator.vibrate(VibrationEffect.createPredefined(effect))
             } else {
-                vibrator.vibrate(VibrationEffect.createOneShot(if (strong) 24L else 12L, VibrationEffect.DEFAULT_AMPLITUDE))
+                val durationMs = when (strength) {
+                    HapticStrength.LIGHT -> 12L
+                    HapticStrength.MEDIUM -> 16L
+                    HapticStrength.STRONG -> 24L
+                }
+                vibrator.vibrate(VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE))
             }
         }
     }

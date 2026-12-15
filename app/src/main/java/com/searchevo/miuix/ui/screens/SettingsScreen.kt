@@ -645,6 +645,29 @@ fun SettingsScreen(
                         summary = stringResource(R.string.settings_wheel_center_summary),
                         enabled = pieEnabled,
                     )
+                    SwitchPreference(
+                        checked = edge.wheelSubmenuEnabled,
+                        onCheckedChange = { v -> onUpdateEdge { it.copy(wheelSubmenuEnabled = v) } },
+                        title = stringResource(R.string.settings_wheel_submenu_title),
+                        summary = stringResource(R.string.settings_wheel_submenu_summary),
+                        enabled = pieEnabled,
+                    )
+                    SmoothSliderPreference(
+                        value = edge.wheelSubmenuHoldMs.toFloat(),
+                        onValueCommit = { v ->
+                            val snapped = ((v / 100f).roundToInt() * 100).coerceIn(EdgeConfig.SUBMENU_HOLD_MS_RANGE)
+                            onUpdateEdge { it.copy(wheelSubmenuHoldMs = snapped) }
+                        },
+                        title = stringResource(R.string.settings_wheel_submenu_hold_title),
+                        summary = stringResource(R.string.settings_wheel_submenu_hold_summary),
+                        valueText = { v ->
+                            val tenths = (v / 100f).roundToInt()
+                            String.format(java.util.Locale.US, "%.1f 秒", tenths / 10f)
+                        },
+                        valueRange = EdgeConfig.SUBMENU_HOLD_MS_RANGE.first.toFloat()..EdgeConfig.SUBMENU_HOLD_MS_RANGE.last.toFloat(),
+                        steps = 8,
+                        enabled = pieEnabled && edge.wheelSubmenuEnabled,
+                    )
                 }
             }
 

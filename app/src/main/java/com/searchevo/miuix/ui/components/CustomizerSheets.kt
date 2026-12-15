@@ -1,5 +1,6 @@
 package com.searchevo.miuix.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,7 +21,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -52,9 +55,11 @@ import com.searchevo.miuix.data.isShellShortcut
 import com.searchevo.miuix.data.toWheelSlot
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.anim.folmeSpring
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import top.yukonga.miuix.kmp.glass.GlassDialogButton
@@ -62,10 +67,11 @@ import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.glass.GlassMotion
 import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.Add
+import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.Delete
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.window.WindowDialog
 import java.util.UUID
 
 /**
@@ -437,8 +443,14 @@ fun ShortcutCreatorSheet(
     }
 }
 
+private sealed interface WheelIconPickTarget {
+    data class Slot(val slotId: String) : WheelIconPickTarget
+    data class Child(val parentId: String, val childId: String) : WheelIconPickTarget
+}
+
 /**
- * Visual Radial Pie Wheel Slot Editor Sheet (reorder, remove, or 1-tap add Builtin / App / Shortcut slots).
+ * Visual Radial Pie Wheel Slot Editor Sheet (reorder, remove, in-sheet Level-2 submenu editor,
+ * or 1-tap add Builtin / Engine / App / Shortcut slots).
  */
 @Composable
 fun WheelEditorSheet(
@@ -453,6 +465,10 @@ fun WheelEditorSheet(
     onRemoveSlot: (String) -> Unit,
     onCommitSlotsOrder: (List<WheelSlotItem>) -> Unit,
     onUpdateSlotIcon: (String, String) -> Unit,
+    onAddChild: (String, WheelSlotItem) -> Unit = { _, _ -> },
+    onRemoveChild: (String, String) -> Unit = { _, _ -> },
+    onCommitChildrenOrder: (String, List<WheelSlotItem>) -> Unit = { _, _ -> },
+    onUpdateChildIcon: (String, String, String) -> Unit = { _, _, _ -> },
     onResetDefault: () -> Unit,
     onShowNotice: (String) -> Unit = {},
 ) {
@@ -460,8 +476,16 @@ fun WheelEditorSheet(
     val scope = rememberCoroutineScope()
     var addTab by remember { mutableIntStateOf(0) }
     val appFilterState = rememberTextFieldState()
-    var pickingSlotId by remember { mutableStateOf<String?>(null) }
+    val childAppFilterState = rememberTextFieldState()
+    var pickingTarget by remember { mutableStateOf<WheelIconPickTarget?>(null) }
     var isReorderingSlots by remember { mutableStateOf(false) }
+    var editingParentId by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteSlot by remember { mutableStateOf<WheelSlotItem?>(null) }
+    val level1ListState = rememberLazyListState()
+
+    val editingParent = remember(slots, editingParentId) {
+        editingParentId?.let { id -> slots.firstOrNull { it.id == id } }
+    }
 
     var isMounted by remember { mutableStateOf(false) }
     LaunchedEffect(show) {
@@ -470,15 +494,31 @@ fun WheelEditorSheet(
     LaunchedEffect(slots.size) {
         if (slots.size <= 1) isReorderingSlots = false
     }
+    LaunchedEffect(editingParentId, editingParent) {
+        if (editingParentId != null && editingParent == null) {
+            editingParentId = null
+        }
+    }
 
     val iconPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        val slotId = pickingSlotId
-        if (uri != null && slotId != null) {
+        val target = pickingTarget
+        if (uri != null && target != null) {
             scope.launch {
-                val path = IconStorage.saveIconFromUri(context, uri, "wheel_$slotId")
-                if (path != null) {
-                    onUpdateSlotIcon(slotId, path)
-                    onShowNotice("轮盘自定义图标已更新")
+                when (target) {
+                    is WheelIconPickTarget.Slot -> {
+                        val path = IconStorage.saveIconFromUri(context, uri, "wheel_${target.slotId}")
+                        if (path != null) {
+                            onUpdateSlotIcon(target.slotId, path)
+                            onShowNotice("轮盘自定义图标已更新")
+                        }
+                    }
+                    is WheelIconPickTarget.Child -> {
+                        val path = IconStorage.saveIconFromUri(context, uri, "wheel_child_${target.childId}")
+                        if (path != null) {
+                            onUpdateChildIcon(target.parentId, target.childId, path)
+                            onShowNotice("子项自定义图标已更新")
+                        }
+                    }
                 }
             }
         }
@@ -491,14 +531,45 @@ fun WheelEditorSheet(
             if (!show) {
                 isMounted = false
                 isReorderingSlots = false
+                editingParentId = null
+                pickingTarget = null
+                pendingDeleteSlot = null
                 appFilterState.setTextAndPlaceCursorAtEnd("")
+                childAppFilterState.setTextAndPlaceCursorAtEnd("")
             }
         },
         backdrop = backdrop,
         progressiveBlur = false,
-        title = "自定义扇形轮盘 (${slots.size}/8)",
+        title = if (editingParent != null) {
+            "「${editingParent.label}」的子项 (${editingParent.children.size}/${WheelSlotItem.MAX_WHEEL_CHILDREN})"
+        } else {
+            "自定义扇形轮盘 (${slots.size}/${WheelSlotItem.MAX_WHEEL_SLOTS})"
+        },
+        startAction = if (editingParent != null) {
+            {
+                IconButton(
+                    onClick = {
+                        editingParentId = null
+                        childAppFilterState.setTextAndPlaceCursorAtEnd("")
+                    },
+                ) {
+                    EvoSymbolIcon(
+                        symbol = MiuixIcons.Symbol.Back,
+                        contentDescription = "返回一级轮盘",
+                        tint = MiuixTheme.colorScheme.onSurface,
+                        size = EvoIcons.SizeRow,
+                    )
+                }
+            }
+        } else {
+            null
+        },
     ) { _ ->
         if (!isMounted) return@GlassBottomSheet
+        BackHandler(enabled = show && editingParent != null && pendingDeleteSlot == null) {
+            editingParentId = null
+            childAppFilterState.setTextAndPlaceCursorAtEnd("")
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -506,281 +577,201 @@ fun WheelEditorSheet(
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "侧边按住滑动即弹出扇形轮盘，松手直达目标",
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            if (editingParent != null) {
+                val childListState = remember(editingParent.id) { LazyListState() }
+                WheelChildEditorContent(
+                    parent = editingParent,
+                    listState = childListState,
+                    backdrop = backdrop,
+                    appFilterState = childAppFilterState,
+                    engines = engines,
+                    allApps = allApps,
+                    shortcuts = shortcuts,
+                    onAddChild = { child -> onAddChild(editingParent.id, child) },
+                    onRemoveChild = { childId -> onRemoveChild(editingParent.id, childId) },
+                    onCommitChildrenOrder = { order -> onCommitChildrenOrder(editingParent.id, order) },
+                    onRequestPickChildIcon = { childId ->
+                        pickingTarget = WheelIconPickTarget.Child(editingParent.id, childId)
+                        iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    onShowNotice = onShowNotice,
                 )
-                Text(
-                    text = "恢复默认",
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .squircleClip(8.dp)
-                        .clickable {
-                            onResetDefault()
-                            onShowNotice("已恢复默认轮盘扇区")
-                        }
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                )
-            }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "点击扇区可配置子项；至少 2 个子项时按住扇区展开",
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "恢复默认",
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .squircleClip(8.dp)
+                            .clickable {
+                                onResetDefault()
+                                onShowNotice("已恢复默认轮盘扇区")
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
 
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
-                contentPadding = PaddingValues(bottom = 16.dp),
-            ) {
-                item(key = "wheel_current_header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+                LazyColumn(
+                    state = level1ListState,
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                ) {
+                    item(key = "wheel_current_header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            SmallTitle(
+                                text = "当前轮盘扇区",
+                                insideMargin = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                            )
+                            if (slots.size > 1) {
+                                ReorderModeTogglePill(
+                                    isReordering = isReorderingSlots,
+                                    onToggle = { isReorderingSlots = !isReorderingSlots },
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "wheel_current_slots") {
+                        SmoothReorderColumn(
+                            items = slots,
+                            itemKey = { it.id },
+                            reorderEnabled = isReorderingSlots,
+                            onReorderCommit = onCommitSlotsOrder,
+                            itemSpacing = 7.dp,
+                            highlightDraggingBg = false,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { slot, _, dragHandle ->
+                            val typeSubtitle = wheelSlotTypeSubtitle(slot)
+                            val rowSubtitle = if (slot.children.isNotEmpty()) {
+                                "$typeSubtitle · 子项 ${slot.children.size}/${WheelSlotItem.MAX_WHEEL_CHILDREN}"
+                            } else {
+                                "$typeSubtitle · 点击配置子项"
+                            }
+                            SheetSelectableRowCard(
+                                title = slot.label,
+                                subtitle = rowSubtitle,
+                                onClick = if (isReorderingSlots) null else {
+                                    {
+                                        isReorderingSlots = false
+                                        editingParentId = slot.id
+                                    }
+                                },
+                                leading = {
+                                    WheelSlotIconView(slot = slot, size = 34.dp)
+                                },
+                                trailing = {
+                                    if (isReorderingSlots) {
+                                        dragHandle()
+                                    } else {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = "换图标",
+                                                style = MiuixTheme.textStyles.footnote2,
+                                                color = MiuixTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .squircleClip(8.dp)
+                                                    .clickable {
+                                                        pickingTarget = WheelIconPickTarget.Slot(slot.id)
+                                                        iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    if (slot.children.isNotEmpty()) {
+                                                        pendingDeleteSlot = slot
+                                                    } else {
+                                                        onRemoveSlot(slot.id)
+                                                    }
+                                                },
+                                            ) {
+                                                EvoSymbolIcon(
+                                                    symbol = MiuixIcons.Symbol.Delete,
+                                                    contentDescription = "移除",
+                                                    tint = MiuixTheme.colorScheme.error,
+                                                    size = EvoIcons.SizeRow,
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    item(key = "wheel_add_header") {
                         SmallTitle(
-                            text = "当前轮盘扇区",
+                            text = if (slots.size >= WheelSlotItem.MAX_WHEEL_SLOTS) {
+                                "轮盘已满（最多 ${WheelSlotItem.MAX_WHEEL_SLOTS} 个，可先删除）"
+                            } else {
+                                "点击添加到轮盘"
+                            },
                             insideMargin = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
                         )
-                        if (slots.size > 1) {
-                            ReorderModeTogglePill(
-                                isReordering = isReorderingSlots,
-                                onToggle = { isReorderingSlots = !isReorderingSlots },
+                    }
+
+                    if (slots.size < WheelSlotItem.MAX_WHEEL_SLOTS) {
+                        item(key = "wheel_add_picker") {
+                            WheelSlotPickerContent(
+                                backdrop = backdrop,
+                                selectedTab = addTab,
+                                onSelectTab = { addTab = it },
+                                appFilterState = appFilterState,
+                                engines = engines,
+                                allApps = allApps,
+                                shortcuts = shortcuts,
+                                addActionDescription = "加入轮盘",
+                                onPickSlot = { slot, displayName ->
+                                    onAddSlot(slot)
+                                    onShowNotice("已加入轮盘：$displayName")
+                                },
                             )
                         }
                     }
                 }
-
-                item(key = "wheel_current_slots") {
-                    SmoothReorderColumn(
-                        items = slots,
-                        itemKey = { it.id },
-                        reorderEnabled = isReorderingSlots,
-                        onReorderCommit = onCommitSlotsOrder,
-                        itemSpacing = 7.dp,
-                        highlightDraggingBg = false,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { slot, _, dragHandle ->
-                        SheetSelectableRowCard(
-                            title = slot.label,
-                            subtitle = when (slot.type) {
-                                WheelSlotType.BUILTIN -> slot.action.label
-                                WheelSlotType.APP -> "应用"
-                                WheelSlotType.SHORTCUT -> if (slot.isShellShortcut) "Shell 命令" else "捷径"
-                                WheelSlotType.ENGINE -> "搜索引擎（搜剪贴板）"
-                            },
-                            leading = {
-                                WheelSlotIconView(slot = slot, size = 34.dp)
-                            },
-                            trailing = {
-                                if (isReorderingSlots) {
-                                    dragHandle()
-                                } else {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = "换图标",
-                                            style = MiuixTheme.textStyles.footnote2,
-                                            color = MiuixTheme.colorScheme.primary,
-                                            modifier = Modifier
-                                                .squircleClip(8.dp)
-                                                .clickable {
-                                                    pickingSlotId = slot.id
-                                                    iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                                }
-                                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                                        )
-                                        IconButton(onClick = { onRemoveSlot(slot.id) }) {
-                                            EvoSymbolIcon(
-                                                symbol = MiuixIcons.Symbol.Delete,
-                                                contentDescription = "移除",
-                                                tint = MiuixTheme.colorScheme.error,
-                                                size = EvoIcons.SizeRow,
-                                            )
-                                        }
-                                    }
-                                }
-                            },
-                        )
-                    }
-                }
-
-                item(key = "wheel_add_header") {
-                    SmallTitle(
-                        text = if (slots.size >= 8) "轮盘已满（最多 8 个，可先删除）" else "点击添加到轮盘",
-                        insideMargin = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                    )
-                }
-
-                if (slots.size < 8) {
-                    item(key = "wheel_add_tabs") {
-                        SheetGlassTabRow(
-                            tabs = listOf("内置功能", "搜索引擎", "应用", "捷径"),
-                            selectedIndex = addTab,
-                            onSelect = { addTab = it },
-                            backdrop = backdrop,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-
-                    item(key = "wheel_add_content") {
-                        AnimatedContent(
-                            targetState = addTab,
-                            transitionSpec = {
-                                val forward = targetState >= initialState
-                                val slideSpec = folmeSpring<IntOffset>(damping = 0.92f, response = 0.31f)
-                                (slideInHorizontally(animationSpec = slideSpec) { if (forward) it / 10 else -it / 10 } + fadeIn(GlassMotion.fadeIn())) togetherWith
-                                    (slideOutHorizontally(animationSpec = slideSpec) { if (forward) -it / 10 else it / 10 } + fadeOut(GlassMotion.fadeOut()))
-                            },
-                            label = "wheelAddTab",
-                        ) { tab ->
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                when (tab) {
-                                    0 -> {
-                                        val builtins = EdgeTriggerAction.entries.filter { it != EdgeTriggerAction.NONE }
-                                        builtins.forEach { action ->
-                                            SheetSelectableRowCard(
-                                                title = action.label,
-                                                onClick = {
-                                                    onAddSlot(
-                                                        WheelSlotItem(
-                                                            id = "",
-                                                            label = action.label.trim(),
-                                                            type = WheelSlotType.BUILTIN,
-                                                            action = action,
-                                                        ),
-                                                    )
-                                                    onShowNotice("已加入轮盘：${action.label}")
-                                                },
-                                                leading = { BuiltinActionIconView(action = action, size = 32.dp) },
-                                                trailing = {
-                                                    EvoSymbolIcon(
-                                                        symbol = MiuixIcons.Symbol.Add,
-                                                        contentDescription = "加入轮盘",
-                                                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                                        size = EvoIcons.SizeRow,
-                                                    )
-                                                },
-                                            )
-                                        }
-                                    }
-
-                                    1 -> {
-                                        engines.forEach { eng ->
-                                            SheetSelectableRowCard(
-                                                title = eng.name,
-                                                onClick = {
-                                                    val tpl = eng.urlTemplate.trim()
-                                                    val isAppEngine = tpl.startsWith("app://", ignoreCase = true)
-                                                    onAddSlot(
-                                                        WheelSlotItem(
-                                                            id = "",
-                                                            label = eng.name.trim(),
-                                                            type = if (isAppEngine) WheelSlotType.APP else WheelSlotType.ENGINE,
-                                                            packageName = if (isAppEngine) tpl.removePrefix("app://").trim() else "",
-                                                            uri = if (isAppEngine) "" else tpl,
-                                                            customIconPath = eng.customIconPath,
-                                                        ),
-                                                    )
-                                                    onShowNotice("已加入轮盘：${eng.name}（自动搜索剪贴板）")
-                                                },
-                                                leading = {
-                                                    AppIconView(
-                                                        packageName = "",
-                                                        fallbackLetter = eng.shortLabel.ifBlank { eng.name },
-                                                        customIconPath = eng.customIconPath,
-                                                        size = 34.dp,
-                                                    )
-                                                },
-                                                trailing = {
-                                                    EvoSymbolIcon(
-                                                        symbol = MiuixIcons.Symbol.Add,
-                                                        contentDescription = "加入轮盘",
-                                                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                                        size = EvoIcons.SizeRow,
-                                                    )
-                                                },
-                                            )
-                                        }
-                                    }
-
-                                    2 -> {
-                                        GlassTextField(
-                                            state = appFilterState,
-                                            label = "搜索应用加入轮盘…",
-                                            useLabelAsPlaceholder = true,
-                                            lineLimits = TextFieldLineLimits.SingleLine,
-                                            modifier = Modifier.fillMaxWidth(),
-                                        )
-                                        val appFilter = appFilterState.text.toString()
-                                        val matched = allApps.filter {
-                                            val q = appFilter.trim()
-                                            q.isEmpty() || PinyinMatcher.score(q, it.label, it.fullPinyin, it.initials, it.packageName) > 0
-                                        }.take(40)
-                                        matched.forEach { app ->
-                                            SheetSelectableRowCard(
-                                                title = app.label,
-                                                onClick = {
-                                                    onAddSlot(
-                                                        WheelSlotItem(
-                                                            id = "",
-                                                            label = app.label.trim(),
-                                                            type = WheelSlotType.APP,
-                                                            packageName = app.packageName,
-                                                        ),
-                                                    )
-                                                    onShowNotice("已加入轮盘：${app.label}")
-                                                },
-                                                leading = { AppIconView(app.packageName, app.label, size = 34.dp) },
-                                                trailing = {
-                                                    EvoSymbolIcon(
-                                                        symbol = MiuixIcons.Symbol.Add,
-                                                        contentDescription = "加入轮盘",
-                                                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                                        size = EvoIcons.SizeRow,
-                                                    )
-                                                },
-                                            )
-                                        }
-                                    }
-
-                                    else -> {
-                                        shortcuts.forEach { sc ->
-                                            SheetSelectableRowCard(
-                                                title = sc.name,
-                                                subtitle = if (sc.isShellShortcut) "${sc.category} · Shell 命令" else sc.category,
-                                                onClick = {
-                                                    onAddSlot(sc.toWheelSlot())
-                                                    onShowNotice("已加入轮盘：${sc.name}")
-                                                },
-                                                leading = {
-                                                    ShortcutIconView(
-                                                        shortcut = sc,
-                                                        size = 34.dp,
-                                                    )
-                                                },
-                                                trailing = {
-                                                    EvoSymbolIcon(
-                                                        symbol = MiuixIcons.Symbol.Add,
-                                                        contentDescription = "加入轮盘",
-                                                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                                        size = EvoIcons.SizeRow,
-                                                    )
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
+        }
+    }
+
+    // Sibling WindowDialog outside GlassBottomSheet avoids stacking two MiuixPopupHost popups.
+    val deleteTarget = pendingDeleteSlot
+    WindowDialog(
+        show = deleteTarget != null,
+        title = "删除扇区？",
+        summary = deleteTarget?.let { "删除「${it.label}」会同时删除 ${it.children.size} 个子项。" },
+        onDismissRequest = { pendingDeleteSlot = null },
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            TextButton(
+                text = "取消",
+                onClick = { pendingDeleteSlot = null },
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                text = "删除",
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                onClick = {
+                    deleteTarget?.let { onRemoveSlot(it.id) }
+                    pendingDeleteSlot = null
+                },
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }

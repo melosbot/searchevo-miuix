@@ -127,10 +127,11 @@ class SettingsStore(private val context: Context) {
         } else {
             parsed.ocrConfig
         }
+        val normalizedWheelSlots = normalizeWheelSlots(parsed.wheelSlots)
         return parsed.copy(
             engines = normalizedEngines,
             edgeConfig = parsed.edgeConfig.normalizedCornerSize(),
-            wheelSlots = parsed.wheelSlots.ifEmpty { DefaultPresets.defaultWheelSlots },
+            wheelSlots = normalizedWheelSlots,
             sectionOrder = fullOrder,
             pinnedPackages = pinnedOrder.toSet(),
             pinnedAppOrder = pinnedOrder,
@@ -139,6 +140,32 @@ class SettingsStore(private val context: Context) {
             deletedShortcutIds = normalizedDeletedShortcutIds,
             ocrConfig = normalizedOcr,
         )
+    }
+
+    private fun normalizeWheelSlots(raw: List<WheelSlotItem>): List<WheelSlotItem> {
+        val base = raw.ifEmpty { DefaultPresets.defaultWheelSlots }.take(WheelSlotItem.MAX_WHEEL_SLOTS)
+        val usedIds = HashSet<String>(base.size * 2)
+        return base.mapIndexed { parentIdx, slot ->
+            val parentId = uniqueSlotId(slot.id, "wheel_${parentIdx}_", usedIds)
+            val normalizedChildren = slot.children
+                .take(WheelSlotItem.MAX_WHEEL_CHILDREN)
+                .mapIndexed { childIdx, child ->
+                    val childId = uniqueSlotId(child.id, "wheel_child_${parentIdx}_${childIdx}_", usedIds)
+                    child.copy(id = childId, children = emptyList())
+                }
+            slot.copy(id = parentId, children = normalizedChildren)
+        }
+    }
+
+    private fun uniqueSlotId(candidate: String, fallbackPrefix: String, usedIds: MutableSet<String>): String {
+        val trimmed = candidate.trim()
+        if (trimmed.isNotEmpty() && usedIds.add(trimmed)) return trimmed
+        var suffix = 0
+        while (true) {
+            val generated = "${fallbackPrefix}${if (suffix == 0) UUID.randomUUID().toString().take(8) else suffix}"
+            if (usedIds.add(generated)) return generated
+            suffix++
+        }
     }
 
     suspend fun update(transform: (UserSettings) -> UserSettings) {
@@ -215,6 +242,72 @@ class SettingsStore(private val context: Context) {
     suspend fun updateWheelSlotIcon(id: String, iconPath: String) = update { current ->
         current.copy(
             wheelSlots = current.wheelSlots.map { if (it.id == id) it.copy(customIconPath = iconPath) else it }
+        )
+    }
+
+    suspend fun addWheelChild(parentId: String, child: WheelSlotItem) = update { current ->
+        current.copy(
+            wheelSlots = current.wheelSlots.map { parent ->
+                if (parent.id != parentId || parent.children.size >= WheelSlotItem.MAX_WHEEL_CHILDREN) {
+                    parent
+                } else {
+                    val childId = child.id.ifBlank { "wheel_child_${UUID.randomUUID()}" }
+                    parent.copy(children = parent.children + child.copy(id = childId, children = emptyList()))
+                }
+            }
+        )
+    }
+
+    suspend fun removeWheelChild(parentId: String, childId: String) = update { current ->
+        current.copy(
+            wheelSlots = current.wheelSlots.map { parent ->
+                if (parent.id == parentId) {
+                    parent.copy(children = parent.children.filterNot { it.id == childId })
+                } else {
+                    parent
+                }
+            }
+        )
+    }
+
+    suspend fun reorderWheelChildren(parentId: String, fromIndex: Int, toIndex: Int) = update { current ->
+        current.copy(
+            wheelSlots = current.wheelSlots.map { parent ->
+                if (parent.id != parentId) return@map parent
+                val list = parent.children.toMutableList()
+                if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return@map parent
+                val item = list.removeAt(fromIndex)
+                list.add(toIndex, item)
+                parent.copy(children = list)
+            }
+        )
+    }
+
+    suspend fun setWheelChildrenOrder(parentId: String, order: List<WheelSlotItem>) = update { current ->
+        current.copy(
+            wheelSlots = current.wheelSlots.map { parent ->
+                if (parent.id == parentId) {
+                    parent.copy(children = order.map { it.copy(children = emptyList()) })
+                } else {
+                    parent
+                }
+            }
+        )
+    }
+
+    suspend fun updateWheelChildIcon(parentId: String, childId: String, iconPath: String) = update { current ->
+        current.copy(
+            wheelSlots = current.wheelSlots.map { parent ->
+                if (parent.id == parentId) {
+                    parent.copy(
+                        children = parent.children.map { child ->
+                            if (child.id == childId) child.copy(customIconPath = iconPath) else child
+                        }
+                    )
+                } else {
+                    parent
+                }
+            }
         )
     }
 

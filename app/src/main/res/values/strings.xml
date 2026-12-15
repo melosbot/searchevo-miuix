@@ -38,8 +38,12 @@
     <string name="settings_wheel_slop_summary">仅影响普通侧边，底角轮盘随滑动距离渐显</string>
     <string name="settings_wheel_transparent_summary">隐藏扇区底托，仅保留悬浮图标</string>
     <string name="settings_wheel_center_summary">隐藏中心圆球；中心区松手仍可呼出快搜</string>
+    <string name="settings_wheel_submenu_title">长按展开子项</string>
+    <string name="settings_wheel_submenu_summary">在带子项的扇区继续按住后展开，松手仍可直接执行原动作</string>
+    <string name="settings_wheel_submenu_hold_title">子项展开时长</string>
+    <string name="settings_wheel_submenu_hold_summary">按住多久后展开子项，默认 0.6 秒</string>
     <string name="settings_edge_permission_summary">需开启无障碍服务或悬浮窗权限</string>
-    <string name="settings_edge_wheel_summary">滑向扇区直达，中心快搜，外侧取消</string>
+    <string name="settings_edge_wheel_summary">滑向扇区直达，带子项扇区长按展开，中心快搜，外侧取消</string>
     <string name="settings_edge_swipe_summary">按滑动方向或距离执行预设动作</string>
     <string name="settings_edge_corners">底部双角落</string>
     <string name="settings_edge_corners_summary">从左下角或右下角的 L 形区域起滑，左右共用以下尺寸</string>

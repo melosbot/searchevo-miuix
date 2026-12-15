@@ -876,6 +876,10 @@ fun SearchEvoRoot(
             onRemoveSlot = viewModel::removeWheelSlot,
             onCommitSlotsOrder = viewModel::setWheelSlotsOrder,
             onUpdateSlotIcon = viewModel::updateWheelSlotIcon,
+            onAddChild = viewModel::addWheelChild,
+            onRemoveChild = viewModel::removeWheelChild,
+            onCommitChildrenOrder = viewModel::setWheelChildrenOrder,
+            onUpdateChildIcon = viewModel::updateWheelChildIcon,
             onResetDefault = viewModel::resetDefaultWheelSlots,
             onShowNotice = { msg -> showNotice(msg) },
         )

@@ -51,6 +51,7 @@ import com.searchevo.miuix.data.AppShortcutItem
 import com.searchevo.miuix.data.PinyinMatcher
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.UserSettings
+import com.searchevo.miuix.data.hasSubmenu
 import com.searchevo.miuix.data.isShellShortcut
 import com.searchevo.miuix.data.sortShortcutsByPriority
 import com.searchevo.miuix.data.sortedEngines
@@ -230,26 +231,52 @@ fun ShortcutsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(settings.wheelSlots, key = { it.id }) { slot ->
-                            Column(
+                            Box(
                                 modifier = Modifier
                                     .width(56.dp)
                                     .squircleClip(14.dp)
                                     .squircleBackground(MiuixTheme.colorScheme.surfaceContainerHigh, 14.dp)
-                                    .clickable(onClick = onOpenWheelEditor)
-                                    .padding(vertical = 8.dp, horizontal = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                                    .clickable(onClick = onOpenWheelEditor),
                             ) {
-                                WheelSlotIconView(
-                                    slot = slot,
-                                    size = 30.dp,
-                                )
-                                Spacer(Modifier.height(5.dp))
-                                Text(
-                                    text = slot.label,
-                                    style = MiuixTheme.textStyles.footnote2,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    WheelSlotIconView(
+                                        slot = slot,
+                                        size = 30.dp,
+                                    )
+                                    Spacer(Modifier.height(5.dp))
+                                    Text(
+                                        text = slot.label,
+                                        style = MiuixTheme.textStyles.footnote2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (slot.hasSubmenu) {
+                                    Row(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 5.dp, end = 5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(4.dp)
+                                                .clip(CircleShape)
+                                                .background(MiuixTheme.colorScheme.primary),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(3.5.dp)
+                                                .clip(CircleShape)
+                                                .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.72f)),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
