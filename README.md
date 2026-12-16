@@ -1,7 +1,7 @@
 <div align="center">
   <img src="app/src/main/res/drawable-nodpi/ic_launcher_hyperos.png" width="80" alt="搜索进化应用图标">
   <h1>搜索进化 · SearchEVO MIUIX</h1>
-  <p><a href="https://github.com/melosbot/searchevo-miuix/releases/latest">下载</a> · <a href="docs/building.md">构建与安装</a> · <a href="docs/privacy.md">权限与数据</a> · <a href="THIRD_PARTY_NOTICES.md">第三方声明</a></p>
+  <p><a href="https://github.com/melosbot/searchevo-miuix/releases/latest">下载</a> · <a href="CHANGELOG.md">更新日志</a> · <a href="docs/building.md">构建与安装</a> · <a href="docs/privacy.md">权限与数据</a> · <a href="THIRD_PARTY_NOTICES.md">第三方声明</a></p>
 </div>
 
 搜索进化是一款 Android 搜索工具，可查找本机内容、启动应用、执行捷径或搜索网页。应用内还提供扫码、文字识别和中文分词功能。
@@ -50,7 +50,7 @@ CopyEVO 是独立的 OCR 插件，可与主应用同时安装，也可单独使�
 ### 搜索框
 
 - **最近搜索**：点击历史记录可将关键词填入搜索框，也可清空历史记录。
-- **剪贴板识别**：搜索框为空时显示剪贴板文本。点击文本可填入搜索框，右侧按钮用于分词或打开网址。
+- **剪贴板识别与复制直达**：搜索框为空时显示剪贴板文本，点击可填入搜索框，右侧可分词或打开网址。开启「复制直达」（默认开启，可在「设置 → 搜索与显示」关闭）后，会在本机离线匹配 59 条常见应用链接、淘口令与网盘口令规则；若目标应用已安装，直接展示一键直达按钮，不上传剪贴板内容。
 - **实时计算**：输入算式或带单位的数值，点击结果即可复制。例如，`(128 + 72) × 0.8` 的结果是 `160`，`0℃` 换算为 `32 °F`。
 
 ## 引擎、捷径与轮盘
@@ -74,15 +74,30 @@ CopyEVO 是独立的 OCR 插件，可与主应用同时安装，也可单独使�
 
 添加自定义引擎时，在搜索网址中用 `{query}` 标记关键词的位置，例如 `https://github.com/search?q={query}`。
 
-### 应用捷径
+### 应用捷径、网页与 Shell 命令
 
-应用捷径可直接打开微信扫一扫、支付宝付款码等页面。「捷径」页可扫描已安装应用声明的静态捷径，也可通过 URL Scheme 或 Intent URI 手动添加。扫描动态捷径需要开启「Root 只读同步」。实际可用的捷径取决于目标应用的版本和访问限制。
+应用捷径可直接打开微信扫一扫、支付宝付款码等页面。「捷径」页支持扫描已安装应用声明的静态捷径（开启「Root 只读同步」后可扫描动态捷径），也支持通过「自定义创建捷径」添加以下两类自定义捷径（均支持保存前一键测试）：
+
+- **打开网页**：输入名称和网址（自动补全 `https://`，`localhost` / `127.0.0.1` 自动补全 `http://`）。纯网页捷径启动时默认通过 Chrome Custom Tabs 打开，跟随「设置」中的 Custom Tabs 开关并在无支持浏览器时回退系统浏览器。
+- **Root Shell 命令**：通过 `su -c` 在后台线程执行自定义脚本（超时 10 秒），可在主页、悬浮快搜与轮盘（含二级子项）中一键触发，并随 `.evoBak` 备份导出和恢复。
+
+已有 URL Scheme 或 `intent:#Intent;...` 捷径可在编辑弹窗中继续修改。实际可用的应用捷径取决于目标应用的版本与访问限制。
+
+#### Shell 自定义吐司与 Custom Tabs 接口
+
+Shell 捷径内置了两个轻量辅助函数（也可直接输出对应前缀行，或从外部 Root / ADB 脚本发送广播，广播受 `android.permission.DUMP` 保护）：
+
+| 能力 | Shell 捷径内置指令（推荐） | Root / ADB 广播调用（包名 `com.searchevo.miuix`） |
+| --- | --- | --- |
+| 自定义吐司 | `evo_toast "完成"` / `evo_toast -l "长提示"` / `evo_toast ""`（静默），或 `echo "EVO_TOAST:文案"` | `am broadcast -a com.searchevo.miuix.ACTION_TOAST -p com.searchevo.miuix --es msg "文案" [--ez long true]` |
+| 打开 Custom Tab | `evo_customtab "http://127.0.0.1:9090"`，或 `echo "EVO_CUSTOMTAB:https://..."`（默认静默） | `am broadcast -a com.searchevo.miuix.ACTION_OPEN_CUSTOM_TAB -p com.searchevo.miuix --es url "http://..." [--es pkg com.android.chrome]` |
 
 ### 边缘手势与扇形轮盘
 
 「设置 → 边缘手势与扇形轮盘」中的触发区默认关闭。启用时需要悬浮窗权限或无障碍服务。左侧、右侧和底部双角落可分别开关。两个底角的触发区呈 L 形，横边和竖边的宽高可分别调整，左右共用同一组尺寸。
 
-- **扇形轮盘**：最多设置 8 项，包括应用、捷径、搜索引擎和内置操作。滑到图标上松手即执行对应操作。选择搜索引擎时，使用剪贴板中的文字搜索。
+- **扇形轮盘**：底角轮盘采用 3 + 5 双环布局（最多 8 项），支持应用、捷径、搜索引擎和内置操作，编辑器内支持拖拽排序、拼音搜索与防重复添加。滑到图标上松手即执行对应操作；选择搜索引擎时，使用剪贴板中的文字搜索。
+- **悬停二级子菜单**：任意一级槽位可挂载最多 8 个二级子项。滑动停留在带有子项的图标上达到触发时长（默认 600 ms，可在设置中调整为 300–1200 ms）后震动展开二级扇形，其余一级图标虚化，子项自动避开手指内侧向外展开并保留母项安全缓冲带，继续滑向子项松手即可触发，停在母项或空白处松手则取消。
 - **底角快搜**：从底角起滑时，轮盘随滑动距离渐显。松手时若未选中图标，且距离起点超过 30 dp、不足 175 dp，则打开悬浮快搜。
 - **直接手势**：不显示轮盘，可分别设置侧边短内滑、长内滑、上滑、下滑和底角斜滑的动作。
 
