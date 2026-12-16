@@ -64,6 +64,7 @@ import com.searchevo.miuix.ui.components.DualFieldCredentialDialog
 import com.searchevo.miuix.ui.components.EngineEditorDialog
 import com.searchevo.miuix.ui.components.EvoIcons
 import com.searchevo.miuix.ui.components.EvoSymbolIcon
+import com.searchevo.miuix.ui.components.IconPickerSheet
 import com.searchevo.miuix.ui.components.ShortcutCreatorSheet
 import com.searchevo.miuix.ui.components.ShortcutEditorDialog
 import com.searchevo.miuix.ui.components.WheelEditorSheet
@@ -233,19 +234,38 @@ fun SearchEvoRoot(
         }
     }
 
-    val engineIconPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            uiScope.launch {
-                val path = IconStorage.saveIconFromUri(context, uri, "engine_${editingEngineId.ifBlank { engineNameState.text.toString() }}")
-                if (path != null) engineIconPathDraft = path
+    var showIconPickerSheet by remember { mutableStateOf(false) }
+    var activeIconTarget by remember { mutableStateOf<RootIconPickTarget?>(null) }
+
+    fun applyPickedIconPath(target: RootIconPickTarget, path: String) {
+        when (target) {
+            RootIconPickTarget.Engine -> engineIconPathDraft = path
+            RootIconPickTarget.Shortcut -> shortcutIconPathDraft = path
+            is RootIconPickTarget.WheelSlot -> {
+                viewModel.updateWheelSlotIcon(target.slotId, path)
+                showNotice(if (path.isNotBlank()) "轮盘自定义图标已更新" else "已恢复轮盘默认图标")
+            }
+            is RootIconPickTarget.WheelChild -> {
+                viewModel.updateWheelChildIcon(target.parentId, target.childId, path)
+                showNotice(if (path.isNotBlank()) "子项自定义图标已更新" else "已恢复子项默认图标")
             }
         }
     }
-    val shortcutIconPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
+
+    fun iconKeyFor(target: RootIconPickTarget?): String = when (target) {
+        RootIconPickTarget.Engine -> "engine_${editingEngineId.ifBlank { engineNameState.text.toString() }}"
+        RootIconPickTarget.Shortcut -> "shortcut_${editingShortcutId.ifBlank { shortcutNameState.text.toString() }}"
+        is RootIconPickTarget.WheelSlot -> "wheel_${target.slotId}"
+        is RootIconPickTarget.WheelChild -> "wheel_child_${target.childId}"
+        null -> "custom"
+    }
+
+    val galleryIconPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val target = activeIconTarget
+        if (uri != null && target != null) {
             uiScope.launch {
-                val path = IconStorage.saveIconFromUri(context, uri, "shortcut_${editingShortcutId.ifBlank { shortcutNameState.text.toString() }}")
-                if (path != null) shortcutIconPathDraft = path
+                val path = IconStorage.saveIconFromUri(context, uri, iconKeyFor(target))
+                if (path != null) applyPickedIconPath(target, path)
             }
         }
     }
@@ -305,7 +325,7 @@ fun SearchEvoRoot(
     val xunfeiApiKeyState = rememberTextFieldState()
 
     val hasAnyPopup = showEngineDialog || showShortcutDialog || showAppSheet || showAppManagerSheet ||
-        showShortcutCreatorSheet || showWheelEditorSheet || showBaiduOcrDialog || showXunfeiOcrDialog
+        showShortcutCreatorSheet || showWheelEditorSheet || showIconPickerSheet || showBaiduOcrDialog || showXunfeiOcrDialog
 
     BackHandler(enabled = !hasAnyPopup && (selectedTab != 0 || searchState.query.isNotEmpty())) {
         if (selectedTab == 0 && searchState.query.isNotEmpty()) {
@@ -730,7 +750,8 @@ fun SearchEvoRoot(
             iconPathDraft = engineIconPathDraft,
             onIconPathChange = { engineIconPathDraft = it },
             onPickIcon = {
-                engineIconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                activeIconTarget = RootIconPickTarget.Engine
+                showIconPickerSheet = true
             },
             onDismiss = { showEngineDialog = false },
             onDismissFinished = {
@@ -795,7 +816,8 @@ fun SearchEvoRoot(
             iconPathDraft = shortcutIconPathDraft,
             onIconPathChange = { shortcutIconPathDraft = it },
             onPickIcon = {
-                shortcutIconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                activeIconTarget = RootIconPickTarget.Shortcut
+                showIconPickerSheet = true
             },
             onDismiss = { showShortcutDialog = false },
             onDismissFinished = {
@@ -894,13 +916,51 @@ fun SearchEvoRoot(
             onAddSlot = viewModel::addWheelSlot,
             onRemoveSlot = viewModel::removeWheelSlot,
             onCommitSlotsOrder = viewModel::setWheelSlotsOrder,
-            onUpdateSlotIcon = viewModel::updateWheelSlotIcon,
+            onRequestSlotIcon = { slot ->
+                activeIconTarget = RootIconPickTarget.WheelSlot(slot.id, slot.customIconPath.isNotBlank())
+                showIconPickerSheet = true
+            },
             onAddChild = viewModel::addWheelChild,
             onRemoveChild = viewModel::removeWheelChild,
             onCommitChildrenOrder = viewModel::setWheelChildrenOrder,
-            onUpdateChildIcon = viewModel::updateWheelChildIcon,
+            onRequestChildIcon = { parentId, child ->
+                activeIconTarget = RootIconPickTarget.WheelChild(parentId, child.id, child.customIconPath.isNotBlank())
+                showIconPickerSheet = true
+            },
             onResetDefault = viewModel::resetDefaultWheelSlots,
             onShowNotice = { msg -> showNotice(msg) },
         )
+
+        // Unified Icon Picker Sheet (direct gallery pick + full Miuix Icons & Lucide library)
+        val currentIconHasCustom = when (val t = activeIconTarget) {
+            RootIconPickTarget.Engine -> engineIconPathDraft.isNotBlank()
+            RootIconPickTarget.Shortcut -> shortcutIconPathDraft.isNotBlank()
+            is RootIconPickTarget.WheelSlot -> t.hasCustom
+            is RootIconPickTarget.WheelChild -> t.hasCustom
+            null -> false
+        }
+        IconPickerSheet(
+            show = showIconPickerSheet,
+            backdrop = activeBackdrop,
+            iconStorageKey = iconKeyFor(activeIconTarget),
+            hasCustomIcon = currentIconHasCustom,
+            onDismiss = { showIconPickerSheet = false },
+            onPickFromGallery = {
+                galleryIconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onResetDefault = {
+                activeIconTarget?.let { applyPickedIconPath(it, "") }
+            },
+            onIconSaved = { path ->
+                activeIconTarget?.let { applyPickedIconPath(it, path) }
+            },
+        )
     }
+}
+
+private sealed interface RootIconPickTarget {
+    data object Engine : RootIconPickTarget
+    data object Shortcut : RootIconPickTarget
+    data class WheelSlot(val slotId: String, val hasCustom: Boolean) : RootIconPickTarget
+    data class WheelChild(val parentId: String, val childId: String, val hasCustom: Boolean) : RootIconPickTarget
 }

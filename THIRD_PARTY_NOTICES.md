@@ -21,6 +21,10 @@
 
 [生成脚本](tools/generate_jieba_dict.py)校验源文件 SHA-256，按词频降序稳定排序，同频保留上游顺序，取前 60,000 行，按 UTF-8、LF 写回。生成结果 SHA-256 为 `cb2d5495aa6a37872011b3f2e9141ed8566b6e2d8fda991c437cd77737e9f8d3`。
 
+### Lucide Icons
+
+`app/src/main/assets/lucide_icons.tsv` 转换自 [lucide-icons/lucide](https://github.com/lucide-icons/lucide/tree/1.92.0) `1.92.0` 的全部 2,197 个官方 SVG 图标路径与元数据，Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2026 as part of Feather (MIT), all other copyright (c) for Lucide are held by Lucide Contributors 2026，适用 ISC 许可。
+
 ### Gradle Wrapper
 
 `gradlew`、`gradlew.bat` 和 `gradle/wrapper/gradle-wrapper.jar` 来自 [Gradle](https://github.com/gradle/gradle/tree/v9.9.3)，适用 [Apache-2.0](https://github.com/gradle/gradle/blob/v9.9.3/LICENSE)。官方提供[发行包和 Wrapper 校验值](https://gradle.org/release-checksums/)。

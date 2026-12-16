@@ -181,6 +181,14 @@ object IconStorage {
         }.getOrNull()
     }
 
+    suspend fun saveCustomBitmap(context: Context, bitmap: Bitmap, key: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val scaled = scaleSquareFit(bitmap, TARGET_ICON_PX)
+            if (scaled !== bitmap) bitmap.recycle()
+            saveBitmap(context, scaled, key)
+        }.getOrNull()
+    }
+
     private fun drawableToHighResBitmap(drawable: Drawable, targetPx: Int): Bitmap {
         if (drawable is BitmapDrawable && drawable.bitmap != null) {
             return scaleSquareFit(drawable.bitmap, targetPx)

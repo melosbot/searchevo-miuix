@@ -1,9 +1,6 @@
 package com.searchevo.miuix.ui.components
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,17 +30,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.searchevo.miuix.data.AppShortcutItem
 import com.searchevo.miuix.data.EdgeTriggerAction
-import com.searchevo.miuix.data.IconStorage
 import com.searchevo.miuix.data.InstalledApp
 import com.searchevo.miuix.data.PinyinMatcher
 import com.searchevo.miuix.data.SearchEngine
@@ -54,7 +48,6 @@ import com.searchevo.miuix.data.WheelSlotType
 import com.searchevo.miuix.data.isShellShortcut
 import com.searchevo.miuix.data.semanticKey
 import com.searchevo.miuix.data.toWheelSlot
-import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -317,11 +310,6 @@ fun ShortcutCreatorSheet(
     }
 }
 
-private sealed interface WheelIconPickTarget {
-    data class Slot(val slotId: String) : WheelIconPickTarget
-    data class Child(val parentId: String, val childId: String) : WheelIconPickTarget
-}
-
 /**
  * Visual Radial Pie Wheel Slot Editor Sheet (reorder, remove, in-sheet Level-2 submenu editor,
  * or 1-tap add Builtin / Engine / App / Shortcut slots).
@@ -338,22 +326,19 @@ fun WheelEditorSheet(
     onAddSlot: (WheelSlotItem) -> Unit,
     onRemoveSlot: (String) -> Unit,
     onCommitSlotsOrder: (List<WheelSlotItem>) -> Unit,
-    onUpdateSlotIcon: (String, String) -> Unit,
+    onRequestSlotIcon: (WheelSlotItem) -> Unit,
     onAddChild: (String, WheelSlotItem) -> Unit = { _, _ -> },
     onRemoveChild: (String, String) -> Unit = { _, _ -> },
     onCommitChildrenOrder: (String, List<WheelSlotItem>) -> Unit = { _, _ -> },
-    onUpdateChildIcon: (String, String, String) -> Unit = { _, _, _ -> },
+    onRequestChildIcon: (String, WheelSlotItem) -> Unit = { _, _ -> },
     onResetDefault: () -> Unit,
     onShowNotice: (String) -> Unit = {},
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var addTab by remember { mutableIntStateOf(0) }
     val appFilterState = rememberTextFieldState()
     val shortcutFilterState = rememberTextFieldState()
     val childAppFilterState = rememberTextFieldState()
     val childShortcutFilterState = rememberTextFieldState()
-    var pickingTarget by remember { mutableStateOf<WheelIconPickTarget?>(null) }
     var isReorderingSlots by remember { mutableStateOf(false) }
     var isReorderingChildren by remember { mutableStateOf(false) }
     var editingParentId by remember { mutableStateOf<String?>(null) }
@@ -382,30 +367,6 @@ fun WheelEditorSheet(
         }
     }
 
-    val iconPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        val target = pickingTarget
-        if (uri != null && target != null) {
-            scope.launch {
-                when (target) {
-                    is WheelIconPickTarget.Slot -> {
-                        val path = IconStorage.saveIconFromUri(context, uri, "wheel_${target.slotId}")
-                        if (path != null) {
-                            onUpdateSlotIcon(target.slotId, path)
-                            onShowNotice("轮盘自定义图标已更新")
-                        }
-                    }
-                    is WheelIconPickTarget.Child -> {
-                        val path = IconStorage.saveIconFromUri(context, uri, "wheel_child_${target.childId}")
-                        if (path != null) {
-                            onUpdateChildIcon(target.parentId, target.childId, path)
-                            onShowNotice("子项自定义图标已更新")
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     GlassBottomSheet(
         show = show,
         onDismissRequest = onDismiss,
@@ -415,7 +376,6 @@ fun WheelEditorSheet(
                 isReorderingSlots = false
                 isReorderingChildren = false
                 editingParentId = null
-                pickingTarget = null
                 pendingDeleteSlot = null
                 appFilterState.setTextAndPlaceCursorAtEnd("")
                 shortcutFilterState.setTextAndPlaceCursorAtEnd("")
@@ -485,8 +445,9 @@ fun WheelEditorSheet(
                     onRemoveChild = { childId -> onRemoveChild(editingParent.id, childId) },
                     onCommitChildrenOrder = { order -> onCommitChildrenOrder(editingParent.id, order) },
                     onRequestPickChildIcon = { childId ->
-                        pickingTarget = WheelIconPickTarget.Child(editingParent.id, childId)
-                        iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        editingParent.children.firstOrNull { it.id == childId }?.let { child ->
+                            onRequestChildIcon(editingParent.id, child)
+                        }
                     },
                     onShowNotice = onShowNotice,
                 )
@@ -582,8 +543,7 @@ fun WheelEditorSheet(
                                                 modifier = Modifier
                                                     .squircleClip(8.dp)
                                                     .clickable {
-                                                        pickingTarget = WheelIconPickTarget.Slot(slot.id)
-                                                        iconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                                        onRequestSlotIcon(slot)
                                                     }
                                                     .padding(horizontal = 6.dp, vertical = 4.dp),
                                             )

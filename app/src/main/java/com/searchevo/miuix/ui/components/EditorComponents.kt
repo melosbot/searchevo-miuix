@@ -210,7 +210,7 @@ fun EditorIconPickerRow(
             )
         }
         TextButton(
-            text = "上传",
+            text = "换图标",
             onClick = onPickImage,
             insideMargin = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
         )
