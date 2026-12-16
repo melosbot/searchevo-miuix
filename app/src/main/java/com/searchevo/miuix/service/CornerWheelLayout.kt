@@ -7,6 +7,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.sin
 
 /** Fixed screen targets, independent of where the finger landed on the L. */
@@ -27,14 +28,48 @@ internal class CornerWheelLayout(
 
     init {
         val slots = ArrayList<OrbLayout>(count)
-        val step = diameter + MIN_SAME_RING_GAP_DP * density
-        val inset = halfSize + step / 2f
+        val sameGap = MIN_SAME_RING_GAP_DP * density
+        val radialGap = RING_RADIAL_GAP_DP * density
+        val edgeInset = EDGE_INSET_DP * density
+        val inset = halfSize + (diameter + INSET_EXTRA_GAP_DP * density) / 2f
+
+        // Keep 4..8 slots strictly in a balanced 2-ring 3 + 5 fan (never spilling into 2+4+2).
+        val ringCapacities = buildList {
+            if (count <= 0) return@buildList
+            if (count <= INNER_RING_CAPACITY) {
+                add(count)
+            } else {
+                add(INNER_RING_CAPACITY)
+                var remaining = count - INNER_RING_CAPACITY
+                while (remaining > 0) {
+                    add(OUTER_RING_CAPACITY)
+                    remaining -= OUTER_RING_CAPACITY
+                }
+            }
+        }
+
+        fun minRadiusFor(capacity: Int, base: Float): Float {
+            if (capacity <= 1) return base
+            var r = max(base, diameter)
+            repeat(8) {
+                val edgeAngle = asin((edgeInset / r).coerceIn(0f, 0.45f).toDouble())
+                val sweep = PI / 2.0 - 2.0 * edgeAngle
+                val sinHalfStep = sin(sweep / (2.0 * capacity)).coerceAtLeast(0.05)
+                val needed = ((diameter + sameGap) / (2.0 * sinHalfStep)).toFloat()
+                if (needed > r) r = needed
+            }
+            return r
+        }
+
         var radius = firstRadius
-        var ring = 0
-        while (slots.size < count) {
-            val edgeAngle = asin(EDGE_INSET_DP * density / radius)
-            val sweep = PI / 2 - 2 * edgeAngle
-            val capacity = (radius * sweep / step).toInt().coerceAtLeast(1)
+        ringCapacities.forEachIndexed { ring, capacity ->
+            radius = if (ring == 0) {
+                minRadiusFor(capacity, firstRadius)
+            } else {
+                minRadiusFor(capacity, radius + diameter + radialGap)
+            }
+            val edgeAngle = asin((edgeInset / radius).coerceIn(0f, 0.45f).toDouble())
+            val sweep = PI / 2.0 - 2.0 * edgeAngle
             // Leave unused positions empty instead of re-spacing existing targets after an edit.
             repeat(minOf(capacity, count - slots.size)) { position ->
                 val angle = edgeAngle + sweep * (position + 0.5) / capacity
@@ -47,9 +82,8 @@ internal class CornerWheelLayout(
                     radius = radius,
                 )
             }
-            radius += diameter + RING_RADIAL_GAP_DP * density
-            ring++
         }
+
         // Keep the whole fan together; compress spacing only when shifting would clip the other end.
         val extent = slots.maxOfOrNull { maxOf(it.cx, height - it.cy) } ?: 0f
         val limit = minOf(width, height) - halfSize
@@ -74,10 +108,11 @@ internal class CornerWheelLayout(
     }
 
     companion object {
-        /** Keeps 3-5 two-ring split at default 54dp orb / 156dp radius (cliff is 15.51dp). */
+        internal const val INNER_RING_CAPACITY = 3
+        internal const val OUTER_RING_CAPACITY = 5
         internal const val MIN_SAME_RING_GAP_DP = 12f
-        /** Radial clear gap between inner and outer rings so selected orbs and labels do not touch. */
         internal const val RING_RADIAL_GAP_DP = 24f
+        private const val INSET_EXTRA_GAP_DP = 6f
         private const val EDGE_INSET_DP = 10f
     }
 }

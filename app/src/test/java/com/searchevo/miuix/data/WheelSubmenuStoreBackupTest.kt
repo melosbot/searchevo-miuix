@@ -99,6 +99,14 @@ class WheelSubmenuStoreBackupTest {
 
         store.removeWheelChild("p1", secondId)
         assertEquals(listOf(firstId), store.settingsFlow.first().wheelSlots.single().children.map { it.id })
+
+        // Duplicate top-level slot, duplicate child, and parent-as-child are rejected
+        store.addWheelSlot(WheelSlotItem("", "微信重复", WheelSlotType.APP, packageName = "com.tencent.mm"))
+        assertEquals(1, store.settingsFlow.first().wheelSlots.size)
+
+        store.addWheelChild("p1", WheelSlotItem("", "扫一扫重复", WheelSlotType.BUILTIN, EdgeTriggerAction.QR_SCAN))
+        store.addWheelChild("p1", WheelSlotItem("", "微信自己", WheelSlotType.APP, packageName = "com.tencent.mm"))
+        assertEquals(1, store.settingsFlow.first().wheelSlots.single().children.size)
     }
 
     @Test

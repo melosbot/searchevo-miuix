@@ -48,6 +48,7 @@ import com.searchevo.miuix.data.ShortcutType
 import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.WheelSlotType
 import com.searchevo.miuix.data.isShellShortcut
+import com.searchevo.miuix.data.semanticKey
 import com.searchevo.miuix.data.orderedSearchFilterTabs
 import com.searchevo.miuix.data.sortedEngines
 import com.searchevo.miuix.data.toWheelSlot
@@ -499,22 +500,24 @@ fun SearchEvoRoot(
                     onTogglePinEngine = viewModel::togglePinEngine,
                     onCommitEnginesOrder = viewModel::setEnginesOrder,
                     onAddEngineToWheel = { eng ->
-                        if (settings.wheelSlots.size >= 8) {
-                            showNotice("轮盘最多 8 个扇区")
-                        } else {
-                            val tpl = eng.urlTemplate.trim()
-                            val isAppEngine = tpl.startsWith("app://", ignoreCase = true)
-                            viewModel.addWheelSlot(
-                                WheelSlotItem(
-                                    id = "",
-                                    label = eng.name.trim(),
-                                    type = if (isAppEngine) WheelSlotType.APP else WheelSlotType.ENGINE,
-                                    packageName = if (isAppEngine) tpl.removePrefix("app://").trim() else "",
-                                    uri = if (isAppEngine) "" else tpl,
-                                    customIconPath = eng.customIconPath,
-                                )
-                            )
-                            showNotice("已将「${eng.name}」加入轮盘（自动搜索剪贴板）")
+                        val tpl = eng.urlTemplate.trim()
+                        val isAppEngine = tpl.startsWith("app://", ignoreCase = true)
+                        val candidate = WheelSlotItem(
+                            id = "",
+                            label = eng.name.trim(),
+                            type = if (isAppEngine) WheelSlotType.APP else WheelSlotType.ENGINE,
+                            packageName = if (isAppEngine) tpl.removePrefix("app://").trim() else "",
+                            uri = if (isAppEngine) "" else tpl,
+                            customIconPath = eng.customIconPath,
+                        )
+                        val alreadyExists = settings.wheelSlots.any { it.semanticKey() == candidate.semanticKey() }
+                        when {
+                            alreadyExists -> showNotice("「${eng.name}」已在扇形轮盘中")
+                            settings.wheelSlots.size >= WheelSlotItem.MAX_WHEEL_SLOTS -> showNotice("轮盘最多 8 个扇区")
+                            else -> {
+                                viewModel.addWheelSlot(candidate)
+                                showNotice("已将「${eng.name}」加入轮盘（自动搜索剪贴板）")
+                            }
                         }
                     },
                     onResetEngines = {
@@ -539,11 +542,15 @@ fun SearchEvoRoot(
                     onTogglePinShortcut = viewModel::togglePinShortcut,
                     onCommitPinnedShortcutsOrder = viewModel::setPinnedShortcutsOrder,
                     onAddShortcutToWheel = { sc ->
-                        if (settings.wheelSlots.size >= 8) {
-                            showNotice("轮盘最多 8 个扇区，请先打开轮盘编辑器调整")
-                        } else {
-                            viewModel.addWheelSlot(sc.toWheelSlot())
-                            showNotice("已将「${sc.name}」加入扇形轮盘")
+                        val candidate = sc.toWheelSlot()
+                        val alreadyExists = settings.wheelSlots.any { it.semanticKey() == candidate.semanticKey() }
+                        when {
+                            alreadyExists -> showNotice("「${sc.name}」已在扇形轮盘中")
+                            settings.wheelSlots.size >= WheelSlotItem.MAX_WHEEL_SLOTS -> showNotice("轮盘最多 8 个扇区，请先打开轮盘编辑器调整")
+                            else -> {
+                                viewModel.addWheelSlot(candidate)
+                                showNotice("已将「${sc.name}」加入扇形轮盘")
+                            }
                         }
                     },
                     onRestoreShortcuts = {

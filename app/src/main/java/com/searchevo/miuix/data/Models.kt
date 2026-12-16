@@ -109,6 +109,17 @@ internal val WheelSlotItem.isShellShortcut: Boolean
 internal val WheelSlotItem.hasSubmenu: Boolean
     get() = children.size >= WheelSlotItem.MIN_CHILDREN_FOR_SUBMENU
 
+internal fun WheelSlotItem.semanticKey(): String = when (type) {
+    WheelSlotType.BUILTIN -> "builtin:${action.name}"
+    WheelSlotType.APP -> "app:${packageName.trim().lowercase()}"
+    WheelSlotType.ENGINE -> "engine:${uri.trim().lowercase()}"
+    WheelSlotType.SHORTCUT -> when {
+        isShellShortcut -> "shell:${shellCommand.trim()}"
+        publishedShortcutId.isNotBlank() -> "dyn:${packageName.trim().lowercase()}:${publishedShortcutId.trim()}"
+        else -> "shortcut:${packageName.trim().lowercase()}:${uri.trim()}"
+    }
+}
+
 internal fun AppShortcutItem.toWheelSlot(): WheelSlotItem = WheelSlotItem(
     id = "",
     label = name.trim(),

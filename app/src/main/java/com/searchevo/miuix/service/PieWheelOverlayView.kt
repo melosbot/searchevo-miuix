@@ -137,6 +137,7 @@ class PieWheelOverlayView(
         CornerWheelLayout(it.width(), it.height(), slots.size, density, desiredRadius, orbDiameter)
     }
     private val isCorner = cornerLayout != null
+    private var cornerIsLeft: Boolean = isLeft
     private var orbLayouts: List<OrbLayout>
     private var hubX = anchorX
     private var hubY = anchorY
@@ -455,6 +456,7 @@ class PieWheelOverlayView(
         val layout = checkNotNull(cornerLayout)
         val bounds = checkNotNull(cornerBounds)
         resetGesture()
+        cornerIsLeft = left
         orbLayouts = if (left) layout.left else layout.right
         hubX = if (left) 75f * density else bounds.width() - 75f * density
         hubY = bounds.height() - 75f * density
@@ -483,6 +485,16 @@ class PieWheelOverlayView(
         if (!parent.hasSubmenu) return false
         val entryOrb = orbLayouts.getOrNull(parentIndex) ?: return false
 
+        val originRefX = if (isCorner) {
+            if (cornerIsLeft) 0f else resolvedScreenBounds.width().toFloat()
+        } else {
+            anchorX
+        }
+        val originRefY = if (isCorner) {
+            resolvedScreenBounds.height().toFloat()
+        } else {
+            anchorY
+        }
         val layout = WheelSubmenuLayout.compute(
             screenWidth = resolvedScreenBounds.width(),
             screenHeight = resolvedScreenBounds.height(),
@@ -491,6 +503,8 @@ class PieWheelOverlayView(
             entryCy = entryOrb.cy,
             entryDiameter = orbDiameter,
             count = parent.children.size,
+            originRefX = originRefX,
+            originRefY = originRefY,
         )
         activeParentIndex = parentIndex
         activeSubmenuLayout = layout

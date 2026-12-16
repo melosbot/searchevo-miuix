@@ -206,7 +206,9 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun addWheelSlot(slot: WheelSlotItem) = update { current ->
-        if (current.wheelSlots.size >= 8) return@update current
+        if (current.wheelSlots.size >= WheelSlotItem.MAX_WHEEL_SLOTS) return@update current
+        val key = slot.semanticKey()
+        if (current.wheelSlots.any { it.semanticKey() == key }) return@update current
         val id = slot.id.ifBlank { "wheel_${UUID.randomUUID()}" }
         current.copy(wheelSlots = current.wheelSlots + slot.copy(id = id))
     }
@@ -246,9 +248,15 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun addWheelChild(parentId: String, child: WheelSlotItem) = update { current ->
+        val childKey = child.semanticKey()
         current.copy(
             wheelSlots = current.wheelSlots.map { parent ->
-                if (parent.id != parentId || parent.children.size >= WheelSlotItem.MAX_WHEEL_CHILDREN) {
+                if (
+                    parent.id != parentId ||
+                    parent.children.size >= WheelSlotItem.MAX_WHEEL_CHILDREN ||
+                    parent.semanticKey() == childKey ||
+                    parent.children.any { it.semanticKey() == childKey }
+                ) {
                     parent
                 } else {
                     val childId = child.id.ifBlank { "wheel_child_${UUID.randomUUID()}" }

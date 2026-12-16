@@ -410,66 +410,77 @@ fun <T> SmoothReorderColumn(
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(40.dp)
                                     .onGloballyPositioned { handleCoords = it }
                                     .pointerInput(k, reorderEnabled) {
                                         if (!reorderEnabled) return@pointerInput
-                                        detectVerticalDragGestures(
-                                            onDragStart = { startOffset ->
-                                                val curList = latestLocalItems
-                                                val idx = curList.indexOfFirst { itemKey(it) == k }
-                                                val col = columnCoords
-                                                val hc = handleCoords
-                                                if (idx >= 0 && col != null && hc != null && col.isAttached && hc.isAttached) {
-                                                    ++dragSessionId
-                                                    settlingKey = null
-                                                    draggingKey = k
-                                                    dragStartIndex = idx
-                                                    activeDragDeltaY = 0f
-                                                    dragStartColumnY = col.localPositionOf(hc, startOffset).y
-                                                    uiScope.launch { settleDeltaAnim.snapTo(0f) }
-                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                }
-                                            },
-                                            onDragEnd = finishDrag,
-                                            onDragCancel = finishDrag,
-                                            onVerticalDrag = { change, _ ->
-                                                change.consume()
-                                                if (draggingKey != k) return@detectVerticalDragGestures
-                                                val curList = latestLocalItems
-                                                val curIdx = curList.indexOfFirst { itemKey(it) == k }
-                                                val col = columnCoords
-                                                val hc = handleCoords
-                                                if (curIdx < 0 || col == null || hc == null || !col.isAttached || !hc.isAttached) {
-                                                    return@detectVerticalDragGestures
-                                                }
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            val curListAtDown = latestLocalItems
+                                            val idx = curListAtDown.indexOfFirst { itemKey(it) == k }
+                                            val col = columnCoords
+                                            val hc = handleCoords
+                                            if (idx < 0 || col == null || hc == null || !col.isAttached || !hc.isAttached) {
+                                                return@awaitEachGesture
+                                            }
+                                            down.consume()
+                                            ++dragSessionId
+                                            settlingKey = null
+                                            draggingKey = k
+                                            dragStartIndex = idx
+                                            activeDragDeltaY = 0f
+                                            dragStartColumnY = col.localPositionOf(hc, down.position).y
+                                            uiScope.launch { settleDeltaAnim.snapTo(0f) }
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
 
-                                                val pointerColY = col.localPositionOf(hc, change.position).y
-                                                val rawDeltaY = pointerColY - dragStartColumnY
-                                                val currentStep = avgStepPx.coerceAtLeast(36f)
-                                                val dampedDelta = applyReorderBoundaryDamping(
-                                                    rawDeltaY = rawDeltaY,
-                                                    startIndex = dragStartIndex,
-                                                    itemCount = curList.size,
-                                                    stepPx = currentStep,
-                                                )
-                                                activeDragDeltaY = dampedDelta
-                                                val desiredIdx = computeNextReorderIndex(
-                                                    curIndex = curIdx,
-                                                    startIndex = dragStartIndex,
-                                                    totalDeltaY = dampedDelta,
-                                                    stepPx = currentStep,
-                                                    itemCount = curList.size,
-                                                )
-                                                if (desiredIdx != curIdx) {
-                                                    val mutable = curList.toMutableList()
-                                                    val moved = mutable.removeAt(curIdx)
-                                                    mutable.add(desiredIdx, moved)
-                                                    localItems = mutable
-                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            try {
+                                                while (true) {
+                                                    val event = awaitPointerEvent()
+                                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                                        ?: event.changes.firstOrNull()
+                                                        ?: break
+                                                    if (!change.pressed) {
+                                                        change.consume()
+                                                        break
+                                                    }
+                                                    change.consume()
+                                                    if (draggingKey != k) continue
+                                                    val curList = latestLocalItems
+                                                    val curIdx = curList.indexOfFirst { itemKey(it) == k }
+                                                    val curCol = columnCoords
+                                                    val curHc = handleCoords
+                                                    if (curIdx < 0 || curCol == null || curHc == null || !curCol.isAttached || !curHc.isAttached) {
+                                                        continue
+                                                    }
+                                                    val pointerColY = curCol.localPositionOf(curHc, change.position).y
+                                                    val rawDeltaY = pointerColY - dragStartColumnY
+                                                    val currentStep = avgStepPx.coerceAtLeast(36f)
+                                                    val dampedDelta = applyReorderBoundaryDamping(
+                                                        rawDeltaY = rawDeltaY,
+                                                        startIndex = dragStartIndex,
+                                                        itemCount = curList.size,
+                                                        stepPx = currentStep,
+                                                    )
+                                                    activeDragDeltaY = dampedDelta
+                                                    val desiredIdx = computeNextReorderIndex(
+                                                        curIndex = curIdx,
+                                                        startIndex = dragStartIndex,
+                                                        totalDeltaY = dampedDelta,
+                                                        stepPx = currentStep,
+                                                        itemCount = curList.size,
+                                                    )
+                                                    if (desiredIdx != curIdx) {
+                                                        val mutable = curList.toMutableList()
+                                                        val moved = mutable.removeAt(curIdx)
+                                                        mutable.add(desiredIdx, moved)
+                                                        localItems = mutable
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
                                                 }
-                                            },
-                                        )
+                                            } finally {
+                                                finishDrag()
+                                            }
+                                        }
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {

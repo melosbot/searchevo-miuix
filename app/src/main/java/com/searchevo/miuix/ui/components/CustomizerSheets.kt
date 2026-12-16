@@ -52,6 +52,7 @@ import com.searchevo.miuix.data.ShortcutType
 import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.WheelSlotType
 import com.searchevo.miuix.data.isShellShortcut
+import com.searchevo.miuix.data.semanticKey
 import com.searchevo.miuix.data.toWheelSlot
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.anim.folmeSpring
@@ -476,9 +477,12 @@ fun WheelEditorSheet(
     val scope = rememberCoroutineScope()
     var addTab by remember { mutableIntStateOf(0) }
     val appFilterState = rememberTextFieldState()
+    val shortcutFilterState = rememberTextFieldState()
     val childAppFilterState = rememberTextFieldState()
+    val childShortcutFilterState = rememberTextFieldState()
     var pickingTarget by remember { mutableStateOf<WheelIconPickTarget?>(null) }
     var isReorderingSlots by remember { mutableStateOf(false) }
+    var isReorderingChildren by remember { mutableStateOf(false) }
     var editingParentId by remember { mutableStateOf<String?>(null) }
     var pendingDeleteSlot by remember { mutableStateOf<WheelSlotItem?>(null) }
     val level1ListState = rememberLazyListState()
@@ -486,6 +490,10 @@ fun WheelEditorSheet(
     val editingParent = remember(slots, editingParentId) {
         editingParentId?.let { id -> slots.firstOrNull { it.id == id } }
     }
+    val isAnyReordering = if (editingParent != null) isReorderingChildren else isReorderingSlots
+    val level1ExistingKeys = remember(slots) { slots.mapTo(HashSet(slots.size)) { it.semanticKey() } }
+    val level1FilteredApps = rememberFilteredAppsForWheelPicker(allApps, appFilterState.text.toString())
+    val level1FilteredShortcuts = rememberFilteredShortcutsForWheelPicker(shortcuts, shortcutFilterState.text.toString())
 
     var isMounted by remember { mutableStateOf(false) }
     LaunchedEffect(show) {
@@ -495,6 +503,7 @@ fun WheelEditorSheet(
         if (slots.size <= 1) isReorderingSlots = false
     }
     LaunchedEffect(editingParentId, editingParent) {
+        isReorderingChildren = false
         if (editingParentId != null && editingParent == null) {
             editingParentId = null
         }
@@ -531,14 +540,19 @@ fun WheelEditorSheet(
             if (!show) {
                 isMounted = false
                 isReorderingSlots = false
+                isReorderingChildren = false
                 editingParentId = null
                 pickingTarget = null
                 pendingDeleteSlot = null
                 appFilterState.setTextAndPlaceCursorAtEnd("")
+                shortcutFilterState.setTextAndPlaceCursorAtEnd("")
                 childAppFilterState.setTextAndPlaceCursorAtEnd("")
+                childShortcutFilterState.setTextAndPlaceCursorAtEnd("")
             }
         },
         backdrop = backdrop,
+        allowDismiss = !isAnyReordering,
+        enableNestedScroll = !isAnyReordering,
         progressiveBlur = false,
         title = if (editingParent != null) {
             "「${editingParent.label}」的子项 (${editingParent.children.size}/${WheelSlotItem.MAX_WHEEL_CHILDREN})"
@@ -549,8 +563,10 @@ fun WheelEditorSheet(
             {
                 IconButton(
                     onClick = {
+                        isReorderingChildren = false
                         editingParentId = null
                         childAppFilterState.setTextAndPlaceCursorAtEnd("")
+                        childShortcutFilterState.setTextAndPlaceCursorAtEnd("")
                     },
                 ) {
                     EvoSymbolIcon(
@@ -567,8 +583,10 @@ fun WheelEditorSheet(
     ) { _ ->
         if (!isMounted) return@GlassBottomSheet
         BackHandler(enabled = show && editingParent != null && pendingDeleteSlot == null) {
+            isReorderingChildren = false
             editingParentId = null
             childAppFilterState.setTextAndPlaceCursorAtEnd("")
+            childShortcutFilterState.setTextAndPlaceCursorAtEnd("")
         }
         Column(
             modifier = Modifier
@@ -584,6 +602,9 @@ fun WheelEditorSheet(
                     listState = childListState,
                     backdrop = backdrop,
                     appFilterState = childAppFilterState,
+                    shortcutFilterState = childShortcutFilterState,
+                    isReorderingChildren = isReorderingChildren,
+                    onToggleReordering = { isReorderingChildren = !isReorderingChildren },
                     engines = engines,
                     allApps = allApps,
                     shortcuts = shortcuts,
@@ -624,11 +645,12 @@ fun WheelEditorSheet(
 
                 LazyColumn(
                     state = level1ListState,
+                    userScrollEnabled = !isReorderingSlots,
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                     contentPadding = PaddingValues(bottom = 16.dp),
                 ) {
-                    item(key = "wheel_current_header") {
+                    item(key = "wheel_current_header", contentType = "section_header") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -647,7 +669,7 @@ fun WheelEditorSheet(
                         }
                     }
 
-                    item(key = "wheel_current_slots") {
+                    item(key = "wheel_current_slots", contentType = "reorder_list") {
                         SmoothReorderColumn(
                             items = slots,
                             itemKey = { it.id },
@@ -715,7 +737,7 @@ fun WheelEditorSheet(
                         }
                     }
 
-                    item(key = "wheel_add_header") {
+                    item(key = "wheel_add_header", contentType = "section_header") {
                         SmallTitle(
                             text = if (slots.size >= WheelSlotItem.MAX_WHEEL_SLOTS) {
                                 "轮盘已满（最多 ${WheelSlotItem.MAX_WHEEL_SLOTS} 个，可先删除）"
@@ -727,22 +749,23 @@ fun WheelEditorSheet(
                     }
 
                     if (slots.size < WheelSlotItem.MAX_WHEEL_SLOTS) {
-                        item(key = "wheel_add_picker") {
-                            WheelSlotPickerContent(
-                                backdrop = backdrop,
-                                selectedTab = addTab,
-                                onSelectTab = { addTab = it },
-                                appFilterState = appFilterState,
-                                engines = engines,
-                                allApps = allApps,
-                                shortcuts = shortcuts,
-                                addActionDescription = "加入轮盘",
-                                onPickSlot = { slot, displayName ->
-                                    onAddSlot(slot)
-                                    onShowNotice("已加入轮盘：$displayName")
-                                },
-                            )
-                        }
+                        wheelSlotPickerItems(
+                            keyPrefix = "wheel_l1",
+                            backdrop = backdrop,
+                            selectedTab = addTab,
+                            onSelectTab = { addTab = it },
+                            appFilterState = appFilterState,
+                            shortcutFilterState = shortcutFilterState,
+                            engines = engines,
+                            filteredApps = level1FilteredApps,
+                            filteredShortcuts = level1FilteredShortcuts,
+                            existingKeys = level1ExistingKeys,
+                            addActionDescription = "加入轮盘",
+                            onPickSlot = { slot, displayName ->
+                                onAddSlot(slot)
+                                onShowNotice("已加入轮盘：$displayName")
+                            },
+                        )
                     }
                 }
             }

@@ -4,6 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 
 class WheelSubmenuLayoutTest {
@@ -99,6 +102,46 @@ class WheelSubmenuLayoutTest {
         // Every child is separated from the entry orb center
         for (orb in layout.orbs) {
             assertTrue(hypot(orb.cx - 160f, orb.cy - 640f) >= 27f + layout.childDiameter / 2f)
+        }
+    }
+
+    @Test
+    fun `children never expand onto the inner thumb side toward the corner or side anchor`() {
+        val width = 393
+        val height = 850
+        val cornerLayout = CornerWheelLayout(width, height, 8, 1f, 156f, 54f)
+        val cases = listOf(
+            Triple(cornerLayout.left, 0f, height.toFloat()),
+            Triple(cornerLayout.right, width.toFloat(), height.toFloat()),
+        )
+        val minClearDeg = 60.0
+        for ((orbs, originX, originY) in cases) {
+            for (entry in orbs) {
+                val approach = WheelSubmenuLayout.computeApproachAngle(entry.cx, entry.cy, originX, originY, width, height)
+                val backAngle = approach + PI
+                for (count in listOf(2, 4, 6, 8)) {
+                    val sub = WheelSubmenuLayout.compute(
+                        screenWidth = width,
+                        screenHeight = height,
+                        density = 1f,
+                        entryCx = entry.cx,
+                        entryCy = entry.cy,
+                        entryDiameter = 54f,
+                        count = count,
+                        originRefX = originX,
+                        originRefY = originY,
+                    )
+                    assertEquals(count, sub.orbs.size)
+                    for (child in sub.orbs) {
+                        val childAngle = atan2((child.cy - entry.cy).toDouble(), (child.cx - entry.cx).toDouble())
+                        val degFromInner = Math.toDegrees(abs(WheelSubmenuLayout.normalizedAngleDiff(childAngle, backAngle)))
+                        assertTrue(
+                            "child ${child.index} landed on inner thumb side ($degFromInner deg from back) for entry=${entry.index} count=$count",
+                            degFromInner >= minClearDeg,
+                        )
+                    }
+                }
+            }
         }
     }
 }

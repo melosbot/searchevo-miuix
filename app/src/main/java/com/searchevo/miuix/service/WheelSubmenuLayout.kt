@@ -4,6 +4,7 @@ import com.searchevo.miuix.service.PieWheelOverlayView.OrbLayout
 import com.searchevo.miuix.service.PieWheelOverlayView.PiePointerZone
 import com.searchevo.miuix.service.PieWheelOverlayView.PointerEvalResult
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -17,10 +18,12 @@ internal data class SubmenuLayoutResult(
 
 /**
  * Pure radial layout for Level-2 submenu items fanned around the held entry orb.
- * Automatically faces available on-screen space, splits into multi-arc tiers when crowded,
- * and compacts slightly on narrow/large-orb edge cases so 2..8 children always fit on-screen.
+ * Excludes the inner thumb-approach side (between the wheel origin/corner and the held orb)
+ * so children expand outward/laterally away from the finger, never underneath the thumb.
  */
 internal object WheelSubmenuLayout {
+
+    internal const val DEFAULT_INNER_EXCLUDE_HALF_DEG = 65.0
 
     private data class ArcSpan(val startRad: Double, val sweepRad: Double)
 
@@ -29,12 +32,14 @@ internal object WheelSubmenuLayout {
         val chordGapDp: Float,
         val radialGapDp: Float,
         val maxRings: Int,
+        val forbidInnerHalfDeg: Double,
     )
 
     private val tiers = listOf(
-        LayoutTier(orbScale = 1.00f, chordGapDp = 10f, radialGapDp = 14f, maxRings = 2),
-        LayoutTier(orbScale = 0.90f, chordGapDp = 8f, radialGapDp = 11f, maxRings = 3),
-        LayoutTier(orbScale = 0.80f, chordGapDp = 5f, radialGapDp = 8f, maxRings = 3),
+        LayoutTier(orbScale = 1.00f, chordGapDp = 10f, radialGapDp = 14f, maxRings = 2, forbidInnerHalfDeg = DEFAULT_INNER_EXCLUDE_HALF_DEG),
+        LayoutTier(orbScale = 0.90f, chordGapDp = 8f, radialGapDp = 11f, maxRings = 3, forbidInnerHalfDeg = DEFAULT_INNER_EXCLUDE_HALF_DEG),
+        LayoutTier(orbScale = 0.80f, chordGapDp = 5f, radialGapDp = 8f, maxRings = 3, forbidInnerHalfDeg = 45.0),
+        LayoutTier(orbScale = 0.80f, chordGapDp = 5f, radialGapDp = 8f, maxRings = 3, forbidInnerHalfDeg = 0.0),
     )
 
     fun compute(
@@ -45,6 +50,8 @@ internal object WheelSubmenuLayout {
         entryCy: Float,
         entryDiameter: Float,
         count: Int,
+        originRefX: Float = 0f,
+        originRefY: Float = screenHeight.toFloat(),
     ): SubmenuLayoutResult {
         if (count <= 0 || screenWidth <= 0 || screenHeight <= 0) {
             return SubmenuLayoutResult(emptyList(), entryDiameter)
@@ -52,6 +59,7 @@ internal object WheelSubmenuLayout {
         val entryRadius = entryDiameter / 2f
         val edgeMargin = 6f * density
         val capsuleBottom = maxOf(screenHeight * 0.10f, 54f * density) + 46f * density
+        val approachAngle = computeApproachAngle(entryCx, entryCy, originRefX, originRefY, screenWidth, screenHeight)
 
         for (tier in tiers) {
             val childDiameter = entryDiameter * tier.orbScale
@@ -76,8 +84,7 @@ internal object WheelSubmenuLayout {
                 safeRight = safeRight,
                 safeTop = safeTop,
                 safeBottom = safeBottom,
-                screenWidth = screenWidth,
-                screenHeight = screenHeight,
+                approachAngle = approachAngle,
                 density = density,
                 tier = tier,
             )
@@ -86,7 +93,7 @@ internal object WheelSubmenuLayout {
             }
         }
 
-        // Guaranteed on-screen fallback even on extreme synthetic viewport dimensions.
+        // Guaranteed on-screen fallback biased outward along approachAngle.
         val childDiameter = entryDiameter * 0.78f
         val childRadius = childDiameter / 2f
         val safeLeft = childRadius + edgeMargin
@@ -95,15 +102,14 @@ internal object WheelSubmenuLayout {
         val safeBottom = (screenHeight - childRadius - edgeMargin).coerceAtLeast(safeTop)
         val vcx = entryCx.coerceIn(safeLeft, safeRight)
         val vcy = entryCy.coerceIn(safeTop, safeBottom)
-        val towardCenter = atan2((screenHeight * 0.5f - vcy).toDouble(), (screenWidth * 0.5f - vcx).toDouble())
         val baseRadius = entryRadius + childRadius + 8f * density
         val orbs = List(count) { idx ->
             val ring = idx / 4
             val posInRing = idx % 4
             val ringTotal = minOf(4, count - ring * 4)
             val r = baseRadius + ring * (childDiameter + 6f * density)
-            val span = (ringTotal - 1) * 0.65
-            val angle = towardCenter - span / 2.0 + posInRing * 0.65
+            val span = (ringTotal - 1) * 0.60
+            val angle = approachAngle - span / 2.0 + posInRing * 0.60
             val cx = (vcx + (cos(angle) * r).toFloat()).coerceIn(safeLeft, safeRight)
             val cy = (vcy + (sin(angle) * r).toFloat()).coerceIn(safeTop, safeBottom)
             OrbLayout(
@@ -116,6 +122,30 @@ internal object WheelSubmenuLayout {
             )
         }
         return SubmenuLayoutResult(orbs, childDiameter)
+    }
+
+    internal fun computeApproachAngle(
+        entryCx: Float,
+        entryCy: Float,
+        originRefX: Float,
+        originRefY: Float,
+        screenWidth: Int,
+        screenHeight: Int,
+    ): Double {
+        val dx = (entryCx - originRefX).toDouble()
+        val dy = (entryCy - originRefY).toDouble()
+        return if (hypot(dx, dy) > 1.0) {
+            atan2(dy, dx)
+        } else {
+            atan2((screenHeight * 0.5f - entryCy).toDouble(), (screenWidth * 0.5f - entryCx).toDouble())
+        }
+    }
+
+    internal fun normalizedAngleDiff(a: Double, b: Double): Double {
+        var d = (a - b) % (2.0 * PI)
+        if (d > PI) d -= 2.0 * PI
+        if (d < -PI) d += 2.0 * PI
+        return d
     }
 
     private fun tryPlaceInTier(
@@ -131,8 +161,7 @@ internal object WheelSubmenuLayout {
         safeRight: Float,
         safeTop: Float,
         safeBottom: Float,
-        screenWidth: Int,
-        screenHeight: Int,
+        approachAngle: Double,
         density: Float,
         tier: LayoutTier,
     ): List<OrbLayout>? {
@@ -140,6 +169,8 @@ internal object WheelSubmenuLayout {
         val minEntryClearance = entryRadius + childRadius + 5f * density
         val baseRadius = entryRadius + childRadius + tier.radialGapDp * density
         val ringStep = childDiameter + tier.radialGapDp * density
+        val forbidBackAngle = approachAngle + PI
+        val forbidHalfRad = Math.toRadians(tier.forbidInnerHalfDeg)
 
         val ringArcs = ArrayList<Triple<Float, ArcSpan, Int>>(tier.maxRings)
         var totalCap = 0
@@ -156,6 +187,8 @@ internal object WheelSubmenuLayout {
                 safeRight = safeRight,
                 safeTop = safeTop,
                 safeBottom = safeBottom,
+                forbidBackAngle = forbidBackAngle,
+                forbidHalfRad = forbidHalfRad,
             ) ?: continue
             val cap = arcCapacity(r, arc.sweepRad, minChord)
             if (cap <= 0) continue
@@ -166,47 +199,33 @@ internal object WheelSubmenuLayout {
         if (totalCap < count) return null
 
         val result = ArrayList<OrbLayout>(count)
-        val towardCenter = atan2((screenHeight * 0.5f - vcy).toDouble(), (screenWidth * 0.5f - vcx).toDouble())
         var remaining = count
         ringArcs.forEachIndexed { ringIdx, (radius, arc, cap) ->
             if (remaining <= 0) return@forEachIndexed
             val take = minOf(cap, remaining)
-            val isFullCircle = arc.sweepRad >= 2.0 * PI - 0.04
             val minStepAngle = angularStepForChord(radius, minChord)
             val comfortableStep = maxOf(minStepAngle * 1.12, angularStepForChord(radius, minChord + 4f * density))
+            val maxSpan = arc.sweepRad
+            val desiredStep = if (take <= 1) 0.0 else minOf(comfortableStep, maxSpan / (take - 1))
+            val actualSpan = desiredStep * (take - 1)
 
-            if (isFullCircle) {
-                val step = 2.0 * PI / take
-                // Center the arc symmetrically around the direction toward screen center.
-                val start = towardCenter - step * (take - 1) / 2.0
-                repeat(take) { i ->
-                    val angle = start + step * i
-                    result += OrbLayout(
-                        index = result.size,
-                        ring = ringIdx,
-                        cx = vcx + (cos(angle) * radius).toFloat(),
-                        cy = vcy + (sin(angle) * radius).toFloat(),
-                        angleDeg = Math.toDegrees(angle).toFloat(),
-                        radius = radius,
-                    )
-                }
-            } else {
-                val bisector = arc.startRad + arc.sweepRad / 2.0
-                val maxSpan = arc.sweepRad
-                val desiredStep = if (take <= 1) 0.0 else minOf(comfortableStep, maxSpan / (take - 1))
-                val actualSpan = desiredStep * (take - 1)
-                val start = bisector - actualSpan / 2.0
-                repeat(take) { i ->
-                    val angle = start + desiredStep * i
-                    result += OrbLayout(
-                        index = result.size,
-                        ring = ringIdx,
-                        cx = vcx + (cos(angle) * radius).toFloat(),
-                        cy = vcy + (sin(angle) * radius).toFloat(),
-                        angleDeg = Math.toDegrees(angle).toFloat(),
-                        radius = radius,
-                    )
-                }
+            // Prefer centering along the outward approach direction, clamped cleanly inside the valid arc.
+            val arcEnd = arc.startRad + arc.sweepRad
+            val arcMid = arc.startRad + arc.sweepRad / 2.0
+            val preferredCenter = arcMid + normalizedAngleDiff(approachAngle, arcMid)
+            val clampedCenter = preferredCenter.coerceIn(arc.startRad + actualSpan / 2.0, arcEnd - actualSpan / 2.0)
+            val start = clampedCenter - actualSpan / 2.0
+
+            repeat(take) { i ->
+                val angle = start + desiredStep * i
+                result += OrbLayout(
+                    index = result.size,
+                    ring = ringIdx,
+                    cx = vcx + (cos(angle) * radius).toFloat(),
+                    cy = vcy + (sin(angle) * radius).toFloat(),
+                    angleDeg = Math.toDegrees(angle).toFloat(),
+                    radius = radius,
+                )
             }
             remaining -= take
         }
@@ -224,6 +243,8 @@ internal object WheelSubmenuLayout {
         safeRight: Float,
         safeTop: Float,
         safeBottom: Float,
+        forbidBackAngle: Double,
+        forbidHalfRad: Double,
     ): ArcSpan? {
         val samples = 180
         val stepRad = 2.0 * PI / samples
@@ -231,6 +252,8 @@ internal object WheelSubmenuLayout {
         var validCount = 0
         for (i in 0 until samples) {
             val angle = -PI + i * stepRad
+            // Exclude the inner cone pointing back toward the corner / edge under the user's thumb.
+            if (abs(normalizedAngleDiff(angle, forbidBackAngle)) < forbidHalfRad) continue
             val x = vcx + (cos(angle) * radius).toFloat()
             val y = vcy + (sin(angle) * radius).toFloat()
             val inBounds = x in safeLeft..safeRight && y in safeTop..safeBottom
@@ -241,9 +264,7 @@ internal object WheelSubmenuLayout {
             }
         }
         if (validCount == 0) return null
-        if (validCount == samples) return ArcSpan(startRad = -PI, sweepRad = 2.0 * PI)
 
-        // Find longest contiguous run across the circular sample array.
         var bestStart = -1
         var bestLen = 0
         var runStart = -1
@@ -277,11 +298,7 @@ internal object WheelSubmenuLayout {
         if (radius <= 0f) return 0
         val stepAngle = angularStepForChord(radius, minChord)
         if (stepAngle <= 0.0) return 0
-        return if (sweepRad >= 2.0 * PI - 0.04) {
-            (2.0 * PI / stepAngle).toInt().coerceAtLeast(1)
-        } else {
-            (sweepRad / stepAngle).toInt() + 1
-        }
+        return (sweepRad / stepAngle).toInt() + 1
     }
 
     fun evaluate(

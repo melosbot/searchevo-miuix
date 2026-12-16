@@ -55,12 +55,15 @@ class CornerWheelLayoutTest {
     }
 
     @Test
-    fun `narrow displays and extreme configured sizes keep every icon center targetable`() {
-        for (width in listOf(280, 320, 400)) for (diameter in listOf(42f, 54f, 68f)) {
-            for (radius in listOf(110f, 156f, 198f, 240f)) {
+    fun `narrow displays and extreme configured sizes always keep 3-5 two-ring split and targetable centers`() {
+        for (width in listOf(280, 320, 360, 400)) for (diameter in listOf(42f, 54f, 60f, 68f)) {
+            for (radius in listOf(110f, 130f, 156f, 198f, 240f)) {
                 val layout = CornerWheelLayout(width, 640, 8, 1f, radius, diameter)
                 for (orbs in listOf(layout.left, layout.right)) {
                     assertEquals(8, orbs.size)
+                    assertEquals("must stay 3 inner orbs at w=$width d=$diameter r=$radius", 3, orbs.count { it.ring == 0 })
+                    assertEquals("must stay 5 outer orbs at w=$width d=$diameter r=$radius", 5, orbs.count { it.ring == 1 })
+                    assertEquals("must never spill to a 3rd ring at w=$width d=$diameter r=$radius", 0, orbs.count { it.ring >= 2 })
                     for (orb in orbs) {
                         assertTrue(orb.cx in diameter / 2f..width - diameter / 2f)
                         assertTrue(orb.cy in diameter / 2f..640 - diameter / 2f)
