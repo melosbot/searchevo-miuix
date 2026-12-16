@@ -343,6 +343,11 @@ fun ShortcutCreatorSheet(
                                 lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            Text(
+                                text = "自定义吐司：命令末尾调用 evo_toast \"文案\"（加 -l 长显示，evo_toast \"\" 静默），或发送广播 com.searchevo.miuix.ACTION_TOAST",
+                                style = MiuixTheme.textStyles.footnote2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),

@@ -1,6 +1,7 @@
 package com.searchevo.miuix.ui
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -205,6 +206,24 @@ fun SearchEvoRoot(
     }
 
     fun showShortcutResult(shortcut: AppShortcutItem, result: ShortcutLaunchResult) {
+        val customToast = when (result) {
+            is ShortcutLaunchResult.Launched -> result.toastMessage
+            is ShortcutLaunchResult.Failed -> result.toastMessage
+        }
+        if (customToast != null) {
+            if (customToast.isNotEmpty()) {
+                val toastLong = when (result) {
+                    is ShortcutLaunchResult.Launched -> result.toastLong
+                    is ShortcutLaunchResult.Failed -> result.toastLong
+                }
+                Toast.makeText(
+                    context.applicationContext,
+                    customToast,
+                    if (toastLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
+                ).show()
+            }
+            return
+        }
         when (result) {
             is ShortcutLaunchResult.Launched -> when {
                 shortcut.isShellShortcut -> showNotice("已执行「${shortcut.name}」")
@@ -857,12 +876,7 @@ fun SearchEvoRoot(
             onAddShortcut = viewModel::saveShortcut,
             onTestShortcut = { shortcut ->
                 viewModel.launchShortcutAsync(shortcut, recordUse = false) { result ->
-                    when (result) {
-                        is ShortcutLaunchResult.Launched -> if (shortcut.isShellShortcut) {
-                            showNotice("已执行「${shortcut.name}」")
-                        }
-                        is ShortcutLaunchResult.Failed -> showNotice(shortcutLaunchFailureMessage(result.reason))
-                    }
+                    showShortcutResult(shortcut, result)
                 }
             },
             onShowNotice = { msg -> showNotice(msg) },

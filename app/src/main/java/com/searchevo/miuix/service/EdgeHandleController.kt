@@ -763,12 +763,23 @@ class EdgeHandleController(
             isShell: Boolean,
             result: ShortcutLaunchResult,
         ) {
-            val message = when (result) {
-                is ShortcutLaunchResult.Launched -> if (isShell) "已执行「$label」" else null
-                is ShortcutLaunchResult.Failed -> shortcutLaunchFailureMessage(result.reason)
+            val customToast = when (result) {
+                is ShortcutLaunchResult.Launched -> result.toastMessage
+                is ShortcutLaunchResult.Failed -> result.toastMessage
+            }
+            val toastLong = when (result) {
+                is ShortcutLaunchResult.Launched -> result.toastLong
+                is ShortcutLaunchResult.Failed -> result.toastLong
+            }
+            val message = when {
+                customToast != null -> customToast.ifEmpty { return }
+                result is ShortcutLaunchResult.Launched -> if (isShell) "已执行「$label」" else null
+                result is ShortcutLaunchResult.Failed -> shortcutLaunchFailureMessage(result.reason)
+                else -> null
             } ?: return
+            val duration = if (toastLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
             Handler(Looper.getMainLooper()).post {
-                Toast.makeText(context.applicationContext, message, Toast.LENGTH_SHORT).show()
+                Toast.makeText(context.applicationContext, message, duration).show()
             }
         }
 

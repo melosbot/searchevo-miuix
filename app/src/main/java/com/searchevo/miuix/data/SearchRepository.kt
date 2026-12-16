@@ -703,11 +703,23 @@ class SearchRepository(
         if (shortcut.isShellShortcut) {
             val command = shortcut.shellCommand.trim()
             if (command.isEmpty()) return ShortcutLaunchResult.Failed(ShortcutLaunchFailure.INVALID_URI)
-            return when (rootShellExecutor.execute(command).status) {
-                RootShellStatus.SUCCESS -> ShortcutLaunchResult.Launched()
+            val result = rootShellExecutor.execute(command)
+            return when (result.status) {
+                RootShellStatus.SUCCESS -> ShortcutLaunchResult.Launched(
+                    toastMessage = result.toastMessage,
+                    toastLong = result.toastLong,
+                )
                 RootShellStatus.ROOT_UNAVAILABLE -> ShortcutLaunchResult.Failed(ShortcutLaunchFailure.ROOT_UNAVAILABLE)
-                RootShellStatus.TIMEOUT -> ShortcutLaunchResult.Failed(ShortcutLaunchFailure.SHELL_TIMEOUT)
-                RootShellStatus.FAILED -> ShortcutLaunchResult.Failed(ShortcutLaunchFailure.SHELL_FAILED)
+                RootShellStatus.TIMEOUT -> ShortcutLaunchResult.Failed(
+                    reason = ShortcutLaunchFailure.SHELL_TIMEOUT,
+                    toastMessage = result.toastMessage,
+                    toastLong = result.toastLong,
+                )
+                RootShellStatus.FAILED -> ShortcutLaunchResult.Failed(
+                    reason = ShortcutLaunchFailure.SHELL_FAILED,
+                    toastMessage = result.toastMessage,
+                    toastLong = result.toastLong,
+                )
             }
         }
         val raw = shortcut.uri.trim().trimEnd('\'')

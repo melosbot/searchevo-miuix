@@ -67,8 +67,17 @@ enum class ShortcutLaunchFailure {
 }
 
 sealed interface ShortcutLaunchResult {
-    data class Launched(val unfrozenPackage: String? = null) : ShortcutLaunchResult
-    data class Failed(val reason: ShortcutLaunchFailure) : ShortcutLaunchResult
+    data class Launched(
+        val unfrozenPackage: String? = null,
+        val toastMessage: String? = null,
+        val toastLong: Boolean = false,
+    ) : ShortcutLaunchResult
+
+    data class Failed(
+        val reason: ShortcutLaunchFailure,
+        val toastMessage: String? = null,
+        val toastLong: Boolean = false,
+    ) : ShortcutLaunchResult
 }
 
 internal val ShortcutLaunchResult.isLaunched: Boolean

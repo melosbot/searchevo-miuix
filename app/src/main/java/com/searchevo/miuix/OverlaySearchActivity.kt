@@ -335,12 +335,25 @@ class OverlaySearchActivity : ComponentActivity() {
                                 if (result is ShortcutLaunchResult.Launched) {
                                     SearchEvoApp.instance.settingsStore.recordShortcutUse(sc.id)
                                 }
-                                val msg = when (result) {
-                                    is ShortcutLaunchResult.Launched -> "已执行「${sc.name}」"
-                                    is ShortcutLaunchResult.Failed -> shortcutLaunchFailureMessage(result.reason)
+                                val customToast = when (result) {
+                                    is ShortcutLaunchResult.Launched -> result.toastMessage
+                                    is ShortcutLaunchResult.Failed -> result.toastMessage
                                 }
-                                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                    Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+                                val toastLong = when (result) {
+                                    is ShortcutLaunchResult.Launched -> result.toastLong
+                                    is ShortcutLaunchResult.Failed -> result.toastLong
+                                }
+                                val msg = when {
+                                    customToast != null -> customToast.ifEmpty { null }
+                                    result is ShortcutLaunchResult.Launched -> "已执行「${sc.name}」"
+                                    result is ShortcutLaunchResult.Failed -> shortcutLaunchFailureMessage(result.reason)
+                                    else -> null
+                                }
+                                if (msg != null) {
+                                    val duration = if (toastLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                        Toast.makeText(appContext, msg, duration).show()
+                                    }
                                 }
                             }
                             finish()

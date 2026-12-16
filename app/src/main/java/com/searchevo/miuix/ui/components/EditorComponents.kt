@@ -499,6 +499,11 @@ fun ShortcutEditorDialog(
                     lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Text(
+                    text = "自定义吐司：evo_toast \"文案\"（-l 长显示，空串静默）或广播 com.searchevo.miuix.ACTION_TOAST",
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
             }
             EditorIconPickerRow(
                 packageName = if (isShell) "" else scPkgText,

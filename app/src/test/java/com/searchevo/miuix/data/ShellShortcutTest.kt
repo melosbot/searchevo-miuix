@@ -1,11 +1,15 @@
 package com.searchevo.miuix.data
 
+import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
+import com.searchevo.miuix.service.ShellToastReceiver
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -13,6 +17,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
+import org.robolectric.shadows.ShadowToast
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -185,5 +190,115 @@ class ShellShortcutTest {
         } finally {
             backupFile.delete()
         }
+    }
+
+    @Test
+    fun `ShellToastDirective parses short, long, suppress, truncation, and ignores normal output`() {
+        assertEquals("Wi-Fi 已关闭" to false, ShellToastDirective.parseLine("EVO_TOAST:Wi-Fi 已关闭"))
+        assertEquals("  长提示内容  ".trim() to true, ShellToastDirective.parseLine("  EVO_TOAST_LONG:  长提示内容  "))
+        assertEquals("" to false, ShellToastDirective.parseLine("EVO_TOAST:"))
+        assertEquals("" to false, ShellToastDirective.parseLine("EVO_TOAST:   "))
+        assertNull(ShellToastDirective.parseLine("normal stdout line"))
+        assertNull(ShellToastDirective.parseLine("prefix EVO_TOAST:not at start"))
+
+        val oversized = "A".repeat(250)
+        val parsedOversized = ShellToastDirective.parseLine("EVO_TOAST:$oversized")
+        assertNotNull(parsedOversized)
+        assertEquals(ShellToastDirective.MAX_TOAST_CHARS, parsedOversized!!.first.length)
+        assertFalse(parsedOversized.second)
+
+        val wrapped = ShellToastDirective.wrapCommand("svc wifi disable && evo_toast \"完成\"")
+        assertTrue(wrapped.startsWith("evo_toast() {"))
+        assertTrue(wrapped.endsWith("svc wifi disable && evo_toast \"完成\""))
+    }
+
+    @Test
+    fun `launchShortcut forwards custom toast message and duration on success and failure`() = runBlocking {
+        val sample = AppShortcutItem(
+            id = "sh_toast",
+            name = "切节点",
+            type = ShortcutType.SHELL,
+            shellCommand = "evo_toast -l \"已切换节点\"",
+        )
+
+        val successRepo = repositoryWith(object : RootShellExecutor {
+            override suspend fun execute(command: String, timeoutMs: Long) = RootShellResult(
+                status = RootShellStatus.SUCCESS,
+                exitCode = 0,
+                toastMessage = "已切换节点",
+                toastLong = true,
+            )
+        })
+        assertEquals(
+            ShortcutLaunchResult.Launched(toastMessage = "已切换节点", toastLong = true),
+            successRepo.launchShortcut(sample),
+        )
+
+        val silentRepo = repositoryWith(object : RootShellExecutor {
+            override suspend fun execute(command: String, timeoutMs: Long) = RootShellResult(
+                status = RootShellStatus.SUCCESS,
+                exitCode = 0,
+                toastMessage = "",
+                toastLong = false,
+            )
+        })
+        assertEquals(
+            ShortcutLaunchResult.Launched(toastMessage = "", toastLong = false),
+            silentRepo.launchShortcut(sample),
+        )
+
+        val failRepo = repositoryWith(object : RootShellExecutor {
+            override suspend fun execute(command: String, timeoutMs: Long) = RootShellResult(
+                status = RootShellStatus.FAILED,
+                exitCode = 2,
+                toastMessage = "端口未就绪",
+                toastLong = false,
+            )
+        })
+        assertEquals(
+            ShortcutLaunchResult.Failed(
+                reason = ShortcutLaunchFailure.SHELL_FAILED,
+                toastMessage = "端口未就绪",
+                toastLong = false,
+            ),
+            failRepo.launchShortcut(sample),
+        )
+    }
+
+    @Test
+    fun `ShellToastReceiver shows custom toast and ignores blank or foreign intents`() {
+        val context = RuntimeEnvironment.getApplication()
+        val receiver = ShellToastReceiver()
+        ShadowToast.reset()
+
+        receiver.onReceive(
+            context,
+            Intent("com.example.OTHER").putExtra(ShellToastReceiver.EXTRA_MSG, "ignored"),
+        )
+        assertEquals(0, ShadowToast.shownToastCount())
+
+        receiver.onReceive(
+            context,
+            Intent(ShellToastReceiver.ACTION_TOAST).putExtra(ShellToastReceiver.EXTRA_MSG, "   "),
+        )
+        assertEquals(0, ShadowToast.shownToastCount())
+
+        receiver.onReceive(
+            context,
+            Intent(ShellToastReceiver.ACTION_TOAST).putExtra(ShellToastReceiver.EXTRA_MSG, "刷新完成"),
+        )
+        assertEquals(1, ShadowToast.shownToastCount())
+        assertEquals("刷新完成", ShadowToast.getTextOfLatestToast())
+        assertEquals(Toast.LENGTH_SHORT, ShadowToast.getLatestToast().duration)
+
+        receiver.onReceive(
+            context,
+            Intent(ShellToastReceiver.ACTION_TOAST)
+                .putExtra(ShellToastReceiver.EXTRA_TEXT, "长提示文案")
+                .putExtra(ShellToastReceiver.EXTRA_LONG, true),
+        )
+        assertEquals(2, ShadowToast.shownToastCount())
+        assertEquals("长提示文案", ShadowToast.getTextOfLatestToast())
+        assertEquals(Toast.LENGTH_LONG, ShadowToast.getLatestToast().duration)
     }
 }

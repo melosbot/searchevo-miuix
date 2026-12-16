@@ -2,8 +2,11 @@ package com.searchevo.miuix.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import java.io.BufferedReader
 import java.io.IOException
+import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 enum class RootShellStatus {
@@ -16,7 +19,45 @@ enum class RootShellStatus {
 data class RootShellResult(
     val status: RootShellStatus,
     val exitCode: Int = -1,
+    /**
+     * Custom toast message emitted by the script via `evo_toast "..."` or `EVO_TOAST:...`.
+     * - `null`: no custom directive emitted (fall back to default feedback)
+     * - `""` (empty): script explicitly suppressed the default toast
+     * - non-blank: display this custom toast message
+     */
+    val toastMessage: String? = null,
+    val toastLong: Boolean = false,
 )
+
+internal object ShellToastDirective {
+    const val PREFIX_SHORT = "EVO_TOAST:"
+    const val PREFIX_LONG = "EVO_TOAST_LONG:"
+    const val MAX_TOAST_CHARS = 200
+
+    fun wrapCommand(command: String): String = buildString {
+        append(
+            "evo_toast() { " +
+                "if [ \"\$1\" = \"-l\" ] || [ \"\$1\" = \"--long\" ]; then " +
+                "shift; echo \"\"; echo \"${PREFIX_LONG}\$*\"; " +
+                "else echo \"\"; echo \"${PREFIX_SHORT}\$*\"; fi; }\n",
+        )
+        append(command)
+    }
+
+    /** Returns `Pair(message, isLong)` if the line is a toast directive, or `null` otherwise. */
+    fun parseLine(line: String): Pair<String, Boolean>? {
+        val trimmedStart = line.trimStart()
+        return when {
+            trimmedStart.startsWith(PREFIX_LONG) -> {
+                trimmedStart.removePrefix(PREFIX_LONG).trim().take(MAX_TOAST_CHARS) to true
+            }
+            trimmedStart.startsWith(PREFIX_SHORT) -> {
+                trimmedStart.removePrefix(PREFIX_SHORT).trim().take(MAX_TOAST_CHARS) to false
+            }
+            else -> null
+        }
+    }
+}
 
 interface RootShellExecutor {
     suspend fun execute(
@@ -35,18 +76,32 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
         val trimmed = command.trim()
         if (trimmed.isEmpty()) return RootShellResult(RootShellStatus.FAILED)
 
-        val primary = runSuCommand(trimmed, timeoutMs)
+        val primary = runSuCommand(
+            command = ShellToastDirective.wrapCommand(trimmed),
+            timeoutMs = timeoutMs,
+            parseToastDirectives = true,
+        )
         return when (primary.status) {
             RootShellStatus.SUCCESS,
             RootShellStatus.ROOT_UNAVAILABLE,
             RootShellStatus.TIMEOUT,
-            -> RootShellResult(primary.status, primary.exitCode)
+            -> RootShellResult(
+                status = primary.status,
+                exitCode = primary.exitCode,
+                toastMessage = primary.toastMessage,
+                toastLong = primary.toastLong,
+            )
             RootShellStatus.FAILED -> {
                 // Magisk / KernelSU / APatch return a non-zero exit code when root is denied
                 // rather than failing to spawn `su`. Probe `su -c id` to distinguish denial
                 // from an error inside the user's command.
                 if (isRootAvailable()) {
-                    RootShellResult(RootShellStatus.FAILED, primary.exitCode)
+                    RootShellResult(
+                        status = RootShellStatus.FAILED,
+                        exitCode = primary.exitCode,
+                        toastMessage = primary.toastMessage,
+                        toastLong = primary.toastLong,
+                    )
                 } else {
                     RootShellResult(RootShellStatus.ROOT_UNAVAILABLE, primary.exitCode)
                 }
@@ -63,32 +118,42 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
         val status: RootShellStatus,
         val exitCode: Int = -1,
         val output: String = "",
+        val toastMessage: String? = null,
+        val toastLong: Boolean = false,
     )
 
     private suspend fun runSuCommand(
         command: String,
         timeoutMs: Long,
         captureOutput: Boolean = false,
+        parseToastDirectives: Boolean = false,
     ): ProcessOutcome = runInterruptible(Dispatchers.IO) {
         var process: Process? = null
         var drainThread: Thread? = null
         val captured = StringBuilder()
+        val lastToast = AtomicReference<Pair<String, Boolean>?>(null)
+
         try {
             process = ProcessBuilder("su", "-c", command)
                 .redirectErrorStream(true)
                 .start()
             val input = process.inputStream
             drainThread = thread(isDaemon = true, name = "root-shell-drain") {
-                val buf = ByteArray(4096)
                 var remainingCapture = if (captureOutput) MAX_CAPTURE_BYTES else 0
                 try {
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        if (remainingCapture > 0) {
-                            val take = minOf(n, remainingCapture)
-                            captured.append(String(buf, 0, take, Charsets.UTF_8))
-                            remainingCapture -= take
+                    BufferedReader(InputStreamReader(input, Charsets.UTF_8), 4096).use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (parseToastDirectives) {
+                                ShellToastDirective.parseLine(line)?.let { parsed ->
+                                    lastToast.set(parsed)
+                                }
+                            }
+                            if (remainingCapture > 0) {
+                                val take = minOf(line.length, remainingCapture)
+                                captured.append(line, 0, take).append('\n')
+                                remainingCapture -= take
+                            }
                         }
                     }
                 } catch (_: Throwable) {
@@ -99,14 +164,33 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
             val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) {
                 process.destroyForcibly()
-                return@runInterruptible ProcessOutcome(RootShellStatus.TIMEOUT)
+                drainThread.join(150L)
+                val toast = lastToast.get()
+                return@runInterruptible ProcessOutcome(
+                    status = RootShellStatus.TIMEOUT,
+                    toastMessage = toast?.first,
+                    toastLong = toast?.second ?: false,
+                )
             }
             drainThread.join(250L)
             val exitCode = process.exitValue()
+            val toast = lastToast.get()
             if (exitCode == 0) {
-                ProcessOutcome(RootShellStatus.SUCCESS, exitCode, captured.toString())
+                ProcessOutcome(
+                    status = RootShellStatus.SUCCESS,
+                    exitCode = exitCode,
+                    output = captured.toString(),
+                    toastMessage = toast?.first,
+                    toastLong = toast?.second ?: false,
+                )
             } else {
-                ProcessOutcome(RootShellStatus.FAILED, exitCode, captured.toString())
+                ProcessOutcome(
+                    status = RootShellStatus.FAILED,
+                    exitCode = exitCode,
+                    output = captured.toString(),
+                    toastMessage = toast?.first,
+                    toastLong = toast?.second ?: false,
+                )
             }
         } catch (_: IOException) {
             ProcessOutcome(RootShellStatus.ROOT_UNAVAILABLE)
