@@ -144,4 +144,55 @@ class WheelSubmenuLayoutTest {
             }
         }
     }
+
+    @Test
+    fun `children maintain generous edge clearance from parent orb and neutral anti-misclick buffer`() {
+        val width = 393
+        val height = 850
+        val entryDiameter = 54f
+        val entryRadius = entryDiameter / 2f
+        val cornerLayout = CornerWheelLayout(width, height, 8, 1f, 156f, entryDiameter)
+        for (entry in cornerLayout.left) {
+            val sub = WheelSubmenuLayout.compute(
+                screenWidth = width,
+                screenHeight = height,
+                density = 1f,
+                entryCx = entry.cx,
+                entryCy = entry.cy,
+                entryDiameter = entryDiameter,
+                count = 5,
+                originRefX = 0f,
+                originRefY = height.toFloat(),
+            )
+            val childRadius = sub.childDiameter / 2f
+            for (child in sub.orbs) {
+                val dist = hypot(child.cx - entry.cx, child.cy - entry.cy)
+                val edgeGap = dist - entryRadius - childRadius
+                assertTrue(
+                    "edgeGap too tight ($edgeGap dp) for entry=${entry.index} child=${child.index}",
+                    edgeGap >= 24f,
+                )
+            }
+            // Midpoint between parent edge and nearest child edge must remain a safe neutral cancel zone.
+            val nearest = sub.orbs.minBy { hypot(it.cx - entry.cx, it.cy - entry.cy) }
+            val dx = nearest.cx - entry.cx
+            val dy = nearest.cy - entry.cy
+            val dist = hypot(dx, dy)
+            val probeDist = entryRadius + (dist - entryRadius - childRadius) * 0.45f
+            val probeX = entry.cx + dx / dist * probeDist
+            val probeY = entry.cy + dy / dist * probeDist
+            val eval = WheelSubmenuLayout.evaluate(
+                layout = sub,
+                entryCx = entry.cx,
+                entryCy = entry.cy,
+                entryRadius = entryRadius,
+                originX = entry.cx,
+                originY = entry.cy,
+                armDistancePx = 22f,
+                x = probeX,
+                y = probeY,
+            )
+            assertEquals(PieWheelOverlayView.PiePointerZone.CANCEL_OUT_OF_RANGE, eval.zone)
+        }
+    }
 }

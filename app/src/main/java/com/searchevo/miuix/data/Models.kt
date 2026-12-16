@@ -351,7 +351,7 @@ data class EdgeConfig(
         val CORNER_VERTICAL_HEIGHT_DP = 44..400
         val SUBMENU_HOLD_MS_RANGE = 300..1200
         const val DEFAULT_SUBMENU_HOLD_MS = 600
-        const val SUBMENU_ARM_DISTANCE_DP = 16f
+        const val SUBMENU_ARM_DISTANCE_DP = 22f
         const val SUBMENU_HOLD_PROGRESS_DELAY_MS = 120L
     }
 }

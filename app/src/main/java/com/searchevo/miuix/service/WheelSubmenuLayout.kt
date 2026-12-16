@@ -24,22 +24,25 @@ internal data class SubmenuLayoutResult(
 internal object WheelSubmenuLayout {
 
     internal const val DEFAULT_INNER_EXCLUDE_HALF_DEG = 65.0
+    internal const val ENTRY_CANCEL_RADIUS_SCALE = 1.15f
+    internal const val CHILD_HIT_RADIUS_SCALE = 1.12f
 
     private data class ArcSpan(val startRad: Double, val sweepRad: Double)
 
     private data class LayoutTier(
         val orbScale: Float,
         val chordGapDp: Float,
-        val radialGapDp: Float,
+        val firstRingGapDp: Float,
+        val ringGapDp: Float,
         val maxRings: Int,
         val forbidInnerHalfDeg: Double,
     )
 
     private val tiers = listOf(
-        LayoutTier(orbScale = 1.00f, chordGapDp = 10f, radialGapDp = 14f, maxRings = 2, forbidInnerHalfDeg = DEFAULT_INNER_EXCLUDE_HALF_DEG),
-        LayoutTier(orbScale = 0.90f, chordGapDp = 8f, radialGapDp = 11f, maxRings = 3, forbidInnerHalfDeg = DEFAULT_INNER_EXCLUDE_HALF_DEG),
-        LayoutTier(orbScale = 0.80f, chordGapDp = 5f, radialGapDp = 8f, maxRings = 3, forbidInnerHalfDeg = 45.0),
-        LayoutTier(orbScale = 0.80f, chordGapDp = 5f, radialGapDp = 8f, maxRings = 3, forbidInnerHalfDeg = 0.0),
+        LayoutTier(orbScale = 1.00f, chordGapDp = 12f, firstRingGapDp = 28f, ringGapDp = 14f, maxRings = 2, forbidInnerHalfDeg = DEFAULT_INNER_EXCLUDE_HALF_DEG),
+        LayoutTier(orbScale = 0.90f, chordGapDp = 9f, firstRingGapDp = 24f, ringGapDp = 12f, maxRings = 3, forbidInnerHalfDeg = DEFAULT_INNER_EXCLUDE_HALF_DEG),
+        LayoutTier(orbScale = 0.80f, chordGapDp = 6f, firstRingGapDp = 18f, ringGapDp = 10f, maxRings = 3, forbidInnerHalfDeg = 45.0),
+        LayoutTier(orbScale = 0.80f, chordGapDp = 5f, firstRingGapDp = 16f, ringGapDp = 8f, maxRings = 3, forbidInnerHalfDeg = 0.0),
     )
 
     fun compute(
@@ -102,12 +105,12 @@ internal object WheelSubmenuLayout {
         val safeBottom = (screenHeight - childRadius - edgeMargin).coerceAtLeast(safeTop)
         val vcx = entryCx.coerceIn(safeLeft, safeRight)
         val vcy = entryCy.coerceIn(safeTop, safeBottom)
-        val baseRadius = entryRadius + childRadius + 8f * density
+        val baseRadius = entryRadius + childRadius + 16f * density
         val orbs = List(count) { idx ->
             val ring = idx / 4
             val posInRing = idx % 4
             val ringTotal = minOf(4, count - ring * 4)
-            val r = baseRadius + ring * (childDiameter + 6f * density)
+            val r = baseRadius + ring * (childDiameter + 8f * density)
             val span = (ringTotal - 1) * 0.60
             val angle = approachAngle - span / 2.0 + posInRing * 0.60
             val cx = (vcx + (cos(angle) * r).toFloat()).coerceIn(safeLeft, safeRight)
@@ -166,9 +169,9 @@ internal object WheelSubmenuLayout {
         tier: LayoutTier,
     ): List<OrbLayout>? {
         val minChord = childDiameter + tier.chordGapDp * density
-        val minEntryClearance = entryRadius + childRadius + 5f * density
-        val baseRadius = entryRadius + childRadius + tier.radialGapDp * density
-        val ringStep = childDiameter + tier.radialGapDp * density
+        val minEntryClearance = entryRadius + childRadius + (tier.firstRingGapDp * 0.65f).coerceAtLeast(10f) * density
+        val baseRadius = entryRadius + childRadius + tier.firstRingGapDp * density
+        val ringStep = childDiameter + tier.ringGapDp * density
         val forbidBackAngle = approachAngle + PI
         val forbidHalfRad = Math.toRadians(tier.forbidInnerHalfDeg)
 
@@ -319,13 +322,13 @@ internal object WheelSubmenuLayout {
             return PointerEvalResult(PiePointerZone.CANCEL_OUT_OF_RANGE, -1)
         }
 
-        // 2. Entry orb body acts strictly as a visual anchor and cancel zone in Level 2.
-        if (hypot((x - entryCx).toDouble(), (y - entryCy).toDouble()).toFloat() <= entryRadius) {
+        // 2. Entry orb body + slight buffer ring acts strictly as a visual anchor and cancel zone in Level 2.
+        if (hypot((x - entryCx).toDouble(), (y - entryCy).toDouble()).toFloat() <= entryRadius * ENTRY_CANCEL_RADIUS_SCALE) {
             return PointerEvalResult(PiePointerZone.CANCEL_OUT_OF_RANGE, -1)
         }
 
         // 3. Direct orb hit on child slots (no center quick search in Level 2).
-        val hitRadius = (layout.childDiameter / 2f) * 1.22f
+        val hitRadius = (layout.childDiameter / 2f) * CHILD_HIT_RADIUS_SCALE
         val best = layout.orbs.minByOrNull { orb ->
             hypot((x - orb.cx).toDouble(), (y - orb.cy).toDouble()).toFloat()
         }?.takeIf { orb ->
