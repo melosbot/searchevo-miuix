@@ -56,18 +56,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import com.searchevo.miuix.R
 import com.searchevo.miuix.SearchEvoApp
 import com.searchevo.miuix.data.AppShortcutItem
 import com.searchevo.miuix.data.EdgeTriggerAction
@@ -563,13 +560,12 @@ fun BuiltinActionIconView(
     size: Dp = 44.dp,
     modifier: Modifier = Modifier,
 ) {
-    Image(
-        painter = painterResource(BuiltinActionIcons.drawableResFor(action)),
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier
-            .size(size)
-            .squircleClip(size * 0.24f),
+    val spec = BuiltinActionIcons.specFor(action)
+    MiuixSymbolBadgeIcon(
+        symbol = spec.symbol,
+        style = spec.style,
+        size = size,
+        modifier = modifier,
     )
 }
 
@@ -578,13 +574,12 @@ fun ShellShortcutIconView(
     size: Dp = 38.dp,
     modifier: Modifier = Modifier,
 ) {
-    Image(
-        painter = painterResource(R.drawable.ic_shortcut_shell),
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier
-            .size(size)
-            .squircleClip(size * 0.24f),
+    LucideBadgeIcon(
+        cacheKey = "builtin_shell_terminal",
+        pathStrings = BuiltinActionIcons.SHELL_TERMINAL_PATHS,
+        style = IconBadgeStyle.TERMINAL_DARK,
+        size = size,
+        modifier = modifier,
     )
 }
 

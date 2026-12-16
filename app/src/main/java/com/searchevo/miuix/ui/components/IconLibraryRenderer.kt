@@ -41,6 +41,7 @@ import com.searchevo.miuix.data.IconStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
@@ -72,9 +73,12 @@ enum class IconBadgeStyle(
 
 internal object IconLibraryRenderer {
     private const val DEFAULT_ICON_SIZE_PX = 256
+    /** Keep Miuix icons at native HyperOS Medium (430f), and refine Lucide stroke to 1.65f/24 to match. */
+    internal val MIUIX_LIBRARY_WEIGHT = SymbolWeights.Medium
+    internal const val LUCIDE_STROKE_WIDTH = 1.65f
     private val composePathCache = LruCache<String, List<androidx.compose.ui.graphics.Path>>(512)
     internal val lucideStroke = Stroke(
-        width = 2f,
+        width = LUCIDE_STROKE_WIDTH,
         cap = StrokeCap.Round,
         join = StrokeJoin.Round,
     )
@@ -128,10 +132,11 @@ internal object IconLibraryRenderer {
         val canvas = Canvas(bmp)
         drawBadgeBackground(canvas, sizePx, style)
 
-        val vector = symbol.toImageVector(weight = SymbolWeights.Medium, defaultSize = 24.dp)
+        val vector = symbol.toImageVector(weight = MIUIX_LIBRARY_WEIGHT, defaultSize = 24.dp)
         val vw = vector.viewportWidth.coerceAtLeast(1f)
         val vh = vector.viewportHeight.coerceAtLeast(1f)
-        val glyphRatio = if (style.transparentBg) 0.78f else 0.56f
+        // Slightly larger box ratio compensates for Miuix font ascent/descent padding vs Lucide 24x24.
+        val glyphRatio = if (style.transparentBg) 0.80f else 0.62f
         val targetMax = sizePx * glyphRatio
         val scaleFactor = targetMax / maxOf(vw, vh)
         val offsetX = (sizePx - vw * scaleFactor) / 2f
@@ -157,7 +162,7 @@ internal object IconLibraryRenderer {
         val canvas = Canvas(bmp)
         drawBadgeBackground(canvas, sizePx, style)
 
-        val glyphRatio = if (style.transparentBg) 0.74f else 0.54f
+        val glyphRatio = if (style.transparentBg) 0.74f else 0.56f
         val targetSize = sizePx * glyphRatio
         val scaleFactor = targetSize / 24f
         val offset = (sizePx - targetSize) / 2f
@@ -168,7 +173,7 @@ internal object IconLibraryRenderer {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.STROKE
             color = style.glyphArgb
-            strokeWidth = 2f * scaleFactor
+            strokeWidth = LUCIDE_STROKE_WIDTH * scaleFactor
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
@@ -195,20 +200,12 @@ internal object IconLibraryRenderer {
                 Shader.TileMode.CLAMP,
             )
         }
-        canvas.drawRect(0f, 0f, sizeF, sizeF, bgPaint)
-
-        // Subtle HyperOS inner glass plate
-        val inset = sizeF * 0.14f
-        val plateRadius = sizeF * 0.18f
-        val platePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.style = Paint.Style.FILL
-            color = if (style == IconBadgeStyle.PURE_WHITE) 0x0D0F172A else 0x1AFFFFFF
-        }
+        val cornerRadius = sizeF * 0.24f
         canvas.drawRoundRect(
-            RectF(inset, inset, sizeF - inset, sizeF - inset),
-            plateRadius,
-            plateRadius,
-            platePaint,
+            RectF(0f, 0f, sizeF, sizeF),
+            cornerRadius,
+            cornerRadius,
+            bgPaint,
         )
     }
 
@@ -287,17 +284,89 @@ internal fun MiuixLibraryIconPreview(
     modifier: Modifier = Modifier,
 ) {
     IconBadgePreviewBox(style = style, size = size, modifier = modifier) { glyphSize, glyphColor ->
+        val opticalSize = glyphSize * 1.08f
         val painter = rememberSymbolPainter(
             symbol = entry.symbol,
-            weight = SymbolWeights.Medium,
-            defaultSize = glyphSize,
+            weight = IconLibraryRenderer.MIUIX_LIBRARY_WEIGHT,
+            defaultSize = opticalSize,
         )
         Icon(
             painter = painter,
             contentDescription = entry.label,
             tint = glyphColor,
+            modifier = Modifier.size(opticalSize),
+        )
+    }
+}
+
+@Composable
+internal fun MiuixSymbolBadgeIcon(
+    symbol: VariableSymbol,
+    style: IconBadgeStyle,
+    size: Dp = 44.dp,
+    modifier: Modifier = Modifier,
+) {
+    val radius = size * 0.24f
+    val glyphSize = size * 0.62f
+    val brush = IconLibraryRenderer.styleBrushes.getValue(style)
+    Box(
+        modifier = modifier
+            .size(size)
+            .squircleClip(radius)
+            .background(brush),
+        contentAlignment = Alignment.Center,
+    ) {
+        val painter = rememberSymbolPainter(
+            symbol = symbol,
+            weight = IconLibraryRenderer.MIUIX_LIBRARY_WEIGHT,
+            defaultSize = glyphSize,
+        )
+        Icon(
+            painter = painter,
+            contentDescription = null,
+            tint = Color(style.glyphArgb),
             modifier = Modifier.size(glyphSize),
         )
+    }
+}
+
+@Composable
+internal fun LucideBadgeIcon(
+    cacheKey: String,
+    pathStrings: List<String>,
+    style: IconBadgeStyle,
+    size: Dp = 44.dp,
+    modifier: Modifier = Modifier,
+) {
+    val radius = size * 0.24f
+    val glyphSize = size * 0.56f
+    val brush = IconLibraryRenderer.styleBrushes.getValue(style)
+    val paths = remember(cacheKey) {
+        IconLibraryRenderer.composePathsFor(
+            LucideIconEntry(cacheKey, cacheKey, cacheKey, pathStrings, cacheKey),
+        )
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .squircleClip(radius)
+            .background(brush),
+        contentAlignment = Alignment.Center,
+    ) {
+        ComposeCanvas(modifier = Modifier.size(glyphSize)) {
+            val sx = this.size.width / 24f
+            val sy = this.size.height / 24f
+            scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero) {
+                val tint = Color(style.glyphArgb)
+                for (path in paths) {
+                    drawPath(
+                        path = path,
+                        color = tint,
+                        style = IconLibraryRenderer.lucideStroke,
+                    )
+                }
+            }
+        }
     }
 }
 

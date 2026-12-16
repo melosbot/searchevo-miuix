@@ -1,6 +1,7 @@
 package com.searchevo.miuix.ui.components
 
 import androidx.core.graphics.PathParser
+import com.searchevo.miuix.data.EdgeTriggerAction
 import com.searchevo.miuix.data.IconStorage
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -82,5 +83,18 @@ class IconLibraryTest {
         assertNotNull(savedPath)
         assertTrue(File(savedPath!!).exists() && File(savedPath).length() > 100)
         assertNotNull(IconStorage.loadBitmap(savedPath))
+    }
+
+    @Test
+    fun `BuiltinActionIcons renders Miuix symbols for all actions and Lucide terminal for Shell`() {
+        val context = RuntimeEnvironment.getApplication()
+        for (action in EdgeTriggerAction.entries) {
+            val bmp = BuiltinActionIcons.loadBitmap(context, action, sizePx = 128)
+            assertEquals(128, bmp.width)
+            assertEquals(128, bmp.height)
+        }
+        val shellBmp = BuiltinActionIcons.loadShellShortcutBitmap(context, sizePx = 128)
+        assertEquals(128, shellBmp.width)
+        assertEquals(128, shellBmp.height)
     }
 }

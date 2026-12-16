@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
@@ -193,6 +194,7 @@ class PieWheelOverlayView(
     private fun loadSlotIcon(slot: WheelSlotItem): Bitmap? = try {
         when {
             slot.customIconPath.isNotBlank() -> IconStorage.loadBitmap(slot.customIconPath)
+                ?.let(::roundBitmapToIconCorners)
             slot.type == WheelSlotType.BUILTIN -> BuiltinActionIcons.loadBitmap(
                 context = context,
                 action = slot.action,
@@ -207,6 +209,20 @@ class PieWheelOverlayView(
         }
     } catch (_: android.content.res.Resources.NotFoundException) {
         null // A missing drawable should leave the label usable.
+    }
+
+    /** Anti-aliased 0.24x rounded-corner mask matching BuiltinActionIcons & AppIconView. */
+    private fun roundBitmapToIconCorners(src: Bitmap): Bitmap {
+        val w = src.width.coerceAtLeast(1)
+        val h = src.height.coerceAtLeast(1)
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            shader = BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        }
+        val radius = minOf(w, h) * 0.24f
+        c.drawRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), radius, radius, paint)
+        return out
     }
 
     private fun loadIcons(): List<Bitmap?> = slots.map(::loadSlotIcon)
