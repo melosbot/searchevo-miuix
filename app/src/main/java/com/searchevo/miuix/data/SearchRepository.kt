@@ -617,7 +617,41 @@ class SearchRepository(
         return ok
     }
 
-    suspend fun launchAppInFreeform(packageName: String): Boolean {
+    fun homeLauncherPackages(): Set<String> {
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        return runCatching {
+            context.packageManager.queryIntentActivities(home, 0)
+                .mapNotNull { it.activityInfo?.packageName }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    /**
+     * Detects the current foreground app package via Root `dumpsys` when Accessibility is unavailable
+     * or transiently missed right after the floating wheel closes.
+     */
+    suspend fun detectForegroundPackageWithRoot(): String? = withContext(Dispatchers.IO) {
+        val excluded = homeLauncherPackages() + setOf(context.packageName, "com.android.systemui")
+        val cmd = "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' | head -n 5; " +
+            "dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=' | head -n 5"
+        val output = runCatching {
+            val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+            val text = proc.inputStream.bufferedReader().use { it.readText() }
+            val finished = proc.waitFor(3, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                return@runCatching ""
+            }
+            text
+        }.getOrDefault("")
+        parseForegroundPackageFromDumpsys(output, excluded)
+    }
+
+    suspend fun launchAppInFreeform(
+        packageName: String,
+        isForegroundApp: Boolean = false,
+    ): Boolean {
+        if (!safePkgRegex.matches(packageName) || packageName == context.packageName) return false
         val wasFrozen = isAppFrozen(packageName)
         if (wasFrozen) {
             val unfrozen = unfreezeAppWithRoot(packageName)
@@ -630,6 +664,32 @@ class SearchRepository(
                 putExtra("miui.intent.extra.WINDOW_MODE", 5)
             } ?: return false
 
+        val comp = launchIntent.component
+        val cls = comp?.className.orEmpty()
+        val hasSafeComponent = comp != null &&
+            safePkgRegex.matches(comp.packageName) &&
+            Regex("""^[a-zA-Z0-9._$]+$""").matches(cls)
+
+        // 1. Prefer Root `am start --windowingMode 5` because Android 12+ blocks ActivityOptions
+        //    reflection for third-party apps (silently launching fullscreen instead of freeform).
+        //    When converting the currently foreground fullscreen app, briefly return to Home first
+        //    so HyperOS / Android moves the existing task into a floating freeform window.
+        if (hasSafeComponent) {
+            val startFreeformCmd = "am start --user 0 --windowingMode 5 -f 0x10000000 -n '${comp.packageName}/$cls'"
+            val fullCmd = if (isForegroundApp) {
+                "am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1; " +
+                    "sleep 0.18; $startFreeformCmd"
+            } else {
+                startFreeformCmd
+            }
+            val shellRes = rootShellExecutor.execute(fullCmd, timeoutMs = 6_000L)
+            if (shellRes.status == RootShellStatus.SUCCESS) {
+                settingsStore.recordAppLaunch(packageName)
+                return true
+            }
+        }
+
+        // 2. Non-Root fallback: only claim success if hidden setLaunchWindowingMode actually worked.
         val dm = context.resources.displayMetrics
         val w = (dm.widthPixels * 0.74f).toInt().coerceAtLeast(320)
         val h = (dm.heightPixels * 0.62f).toInt().coerceAtLeast(420)
@@ -638,44 +698,28 @@ class SearchRepository(
         val bounds = Rect(left, top, left + w, top + h)
 
         val options = ActivityOptions.makeBasic()
-        runCatching {
+        val setModeOk = runCatching {
             ActivityOptions::class.java
                 .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
                 .invoke(options, 5)
-        }
+        }.isSuccess
         runCatching { options.setLaunchBounds(bounds) }
 
-        val startedViaOptions = runCatching {
-            context.startActivity(launchIntent, options.toBundle())
-        }.isSuccess
-
-        var ok = startedViaOptions
-        if (!ok) {
-            val comp = launchIntent.component
-            val cls = comp?.className.orEmpty()
-            if (comp != null &&
-                safePkgRegex.matches(comp.packageName) &&
-                Regex("""^[a-zA-Z0-9._$]+$""").matches(cls)
-            ) {
-                ok = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val proc = ProcessBuilder(
-                            "su",
-                            "-c",
-                            "am start --user 0 --windowingMode 5 -n '${comp.packageName}/$cls'",
-                        ).redirectErrorStream(true).start()
-                        proc.waitFor(5, TimeUnit.SECONDS) && proc.exitValue() == 0
-                    }.getOrDefault(false)
-                }
+        if (setModeOk) {
+            if (isForegroundApp) {
+                com.searchevo.miuix.service.EvoAccessibilityService.instance
+                    ?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+                delay(180)
+            }
+            val startedViaOptions = runCatching {
+                context.startActivity(launchIntent, options.toBundle())
+            }.isSuccess
+            if (startedViaOptions) {
+                settingsStore.recordAppLaunch(packageName)
+                return true
             }
         }
-        if (!ok) {
-            ok = runCatching { context.startActivity(launchIntent) }.isSuccess
-        }
-        if (ok) {
-            settingsStore.recordAppLaunch(packageName)
-        }
-        return ok
+        return false
     }
 
     fun openAppDetails(packageName: String) {
@@ -1205,4 +1249,23 @@ class SearchRepository(
             context.startActivity(chooser)
         }.isSuccess
     }
+}
+
+private val dumpsysComponentRegex = Regex("""\b([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)/[a-zA-Z0-9_.$]+""")
+
+/**
+ * Extracts the first non-excluded foreground app package from `dumpsys activity activities`
+ * / `dumpsys window` output lines.
+ */
+internal fun parseForegroundPackageFromDumpsys(
+    output: String,
+    excludedPackages: Set<String>,
+): String? {
+    for (line in output.lineSequence()) {
+        for (match in dumpsysComponentRegex.findAll(line)) {
+            val pkg = match.groupValues[1]
+            if (pkg !in excludedPackages) return pkg
+        }
+    }
+    return null
 }

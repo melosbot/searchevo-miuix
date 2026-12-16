@@ -821,29 +821,44 @@ class EdgeHandleController(
                     EvoAccessibilityService.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
                 }
                 EdgeTriggerAction.FREEFORM_FOREGROUND -> {
-                    val pkg = EvoAccessibilityService.instance?.getForegroundPackageName()
-                    if (pkg.isNullOrBlank() || pkg == context.packageName) {
-                        Handler(Looper.getMainLooper()).post {
-                            Toast.makeText(context, "请开启无障碍并在应用界面触发小窗", Toast.LENGTH_SHORT).show()
+                    SearchEvoApp.instance.appScope.launch {
+                        val repo = SearchEvoApp.instance.searchRepository
+                        val launchers = repo.homeLauncherPackages()
+                        val a11yPkg = EvoAccessibilityService.instance?.getForegroundPackageName()
+                            ?.takeIf { it != context.packageName && it !in launchers }
+                        val pkg = a11yPkg ?: repo.detectForegroundPackageWithRoot()
+                        if (pkg.isNullOrBlank()) {
+                            Handler(Looper.getMainLooper()).post {
+                                Toast.makeText(context.applicationContext, "未检测到可小窗的前台应用", Toast.LENGTH_SHORT).show()
+                            }
+                            return@launch
                         }
-                    } else {
-                        SearchEvoApp.instance.appScope.launch {
-                            SearchEvoApp.instance.searchRepository.launchAppInFreeform(pkg)
+                        val ok = repo.launchAppInFreeform(pkg, isForegroundApp = true)
+                        if (!ok) {
+                            Handler(Looper.getMainLooper()).post {
+                                Toast.makeText(context.applicationContext, "切换小窗失败：请授予 Root 权限或检查系统自由窗口支持", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
                 EdgeTriggerAction.FREEZE_FOREGROUND -> {
-                    val pkg = EvoAccessibilityService.instance?.getForegroundPackageName()
-                    if (pkg == null) {
-                        Handler(Looper.getMainLooper()).post {
-                            Toast.makeText(context, "未找到可冻结的前台应用", Toast.LENGTH_SHORT).show()
+                    SearchEvoApp.instance.appScope.launch {
+                        val repo = SearchEvoApp.instance.searchRepository
+                        val launchers = repo.homeLauncherPackages()
+                        val a11yPkg = EvoAccessibilityService.instance?.getForegroundPackageName()
+                            ?.takeIf { it != context.packageName && it !in launchers }
+                        val pkg = a11yPkg ?: repo.detectForegroundPackageWithRoot()
+                        if (pkg.isNullOrBlank()) {
+                            Handler(Looper.getMainLooper()).post {
+                                Toast.makeText(context.applicationContext, "未找到可冻结的前台应用", Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            val confirmation = Intent(context, ConfirmFreezeActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                putExtra(ConfirmFreezeActivity.EXTRA_PACKAGE, pkg)
+                            }
+                            runCatching { context.startActivity(confirmation) }
                         }
-                    } else {
-                        val confirmation = Intent(context, ConfirmFreezeActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            putExtra(ConfirmFreezeActivity.EXTRA_PACKAGE, pkg)
-                        }
-                        runCatching { context.startActivity(confirmation) }
                     }
                 }
             }
