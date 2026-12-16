@@ -42,12 +42,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.searchevo.miuix.data.AppShortcutItem
-import com.searchevo.miuix.data.DefaultPresets
 import com.searchevo.miuix.data.EdgeTriggerAction
 import com.searchevo.miuix.data.IconStorage
 import com.searchevo.miuix.data.InstalledApp
 import com.searchevo.miuix.data.PinyinMatcher
 import com.searchevo.miuix.data.SearchEngine
+import com.searchevo.miuix.data.ShellCustomTabDirective
 import com.searchevo.miuix.data.ShortcutType
 import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.WheelSlotType
@@ -73,17 +73,15 @@ import top.yukonga.miuix.kmp.icon.symbol.Delete
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
-import java.util.UUID
 
 /**
- * 3-mode visual Shortcut Creator Sheet (Curated Templates / Web Bookmark / Custom URI & Shell).
+ * 2-mode visual Shortcut Creator Sheet (Open Webpage via Custom Tabs / Root Shell Command).
  * Always kept composed per MIUIX GlassBottomSheet lifecycle rules.
  */
 @Composable
 fun ShortcutCreatorSheet(
     show: Boolean,
     backdrop: Backdrop?,
-    existingShortcuts: List<AppShortcutItem>,
     onDismiss: () -> Unit,
     onAddShortcut: (AppShortcutItem) -> Unit,
     onTestShortcut: (AppShortcutItem) -> Unit,
@@ -94,19 +92,16 @@ fun ShortcutCreatorSheet(
     val webNameState = rememberTextFieldState()
     val webUrlState = rememberTextFieldState("https://")
 
-    val customNameState = rememberTextFieldState()
-    val customCatState = rememberTextFieldState("自定义")
-    val customPkgState = rememberTextFieldState()
-    val customUriState = rememberTextFieldState()
-    val customShellState = rememberTextFieldState()
-    var customShortcutType by remember { mutableStateOf(ShortcutType.URI) }
+    val shellNameState = rememberTextFieldState()
+    val shellCatState = rememberTextFieldState("Shell")
+    val shellCmdState = rememberTextFieldState()
 
     var isMounted by remember { mutableStateOf(false) }
     LaunchedEffect(show) {
         if (show) isMounted = true
     }
 
-    val tabs = remember { listOf("热门模板", "网页书签", "高级/命令") }
+    val tabs = remember { listOf("打开网页", "Shell 命令") }
 
     GlassBottomSheet(
         show = show,
@@ -147,159 +142,124 @@ fun ShortcutCreatorSheet(
                 label = "creatorTab",
             ) { currentMode ->
                 when (currentMode) {
-                // Tab 0: Curated 1-tap domestic & system shortcut templates
-                0 -> {
-                    val existingUris = remember(existingShortcuts) { existingShortcuts.map { it.uri }.toSet() }
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 16.dp),
-                    ) {
-                        items(DefaultPresets.shortcutTemplates, key = { it.id }) { tpl ->
-                            val added = tpl.uri in existingUris
-                            SheetSelectableRowCard(
-                                title = tpl.name,
-                                subtitle = tpl.category,
-                                onClick = {
-                                    onAddShortcut(tpl.copy(id = "tpl_${UUID.randomUUID().toString().take(8)}"))
-                                    onShowNotice("已添加「${tpl.name}」")
-                                },
-                                leading = { AppIconView(tpl.packageName, tpl.name, size = 36.dp) },
-                                trailing = {
-                                    Text(
-                                        text = if (added) "已添加" else "+ 添加",
-                                        style = MiuixTheme.textStyles.footnote1,
-                                        color = MiuixTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                },
-                            )
-                        }
-                    }
-                }
-
-                // Tab 1: Quick Web Bookmark Shortcut
-                1 -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        GlassTextField(
-                            state = webNameState,
-                            label = "书签名称（如：GitHub、知乎热榜）",
-                            useLabelAsPlaceholder = true,
-                            lineLimits = TextFieldLineLimits.SingleLine,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        GlassTextField(
-                            state = webUrlState,
-                            label = "网址（自动补全 https://）",
-                            useLabelAsPlaceholder = true,
-                            lineLimits = TextFieldLineLimits.SingleLine,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        GlassDialogButton(
-                            onClick = {
-                                val name = webNameState.text.toString().trim()
-                                val raw = webUrlState.text.toString().trim()
-                                if (name.isEmpty() || raw.length < 4) {
-                                    onShowNotice("请填写名称和有效网址")
-                                    return@GlassDialogButton
-                                }
-                                val normalized = if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) raw else "https://$raw"
-                                onAddShortcut(
-                                    AppShortcutItem(
-                                        id = "",
-                                        name = name,
-                                        category = "网页书签",
-                                        packageName = "",
-                                        uri = normalized,
-                                    ),
-                                )
-                                webNameState.setTextAndPlaceCursorAtEnd("")
-                                webUrlState.setTextAndPlaceCursorAtEnd("https://")
-                                onShowNotice("已添加网页捷径「$name」")
-                                onDismiss()
-                            },
-                            role = GlassDialogButtonRole.Primary,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("添加网页捷径", style = MiuixTheme.textStyles.button, color = MiuixTheme.colorScheme.onPrimary)
-                        }
-                        Spacer(Modifier.height(12.dp))
-                    }
-                }
-
-                // Tab 3: Advanced Custom Scheme / Intent URI or Root Shell Command with 1-tap Test Launch
-                else -> {
-                    val isShell = customShortcutType == ShortcutType.SHELL
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SheetGlassTabRow(
-                            tabs = listOf("URI / Intent", "Shell 命令"),
-                            selectedIndex = if (isShell) 1 else 0,
-                            onSelect = { idx ->
-                                val nextType = if (idx == 1) ShortcutType.SHELL else ShortcutType.URI
-                                customShortcutType = nextType
-                                val cat = customCatState.text.toString().trim()
-                                if (nextType == ShortcutType.SHELL && (cat.isEmpty() || cat == "自定义")) {
-                                    customCatState.setTextAndPlaceCursorAtEnd("Shell")
-                                } else if (nextType == ShortcutType.URI && cat == "Shell") {
-                                    customCatState.setTextAndPlaceCursorAtEnd("自定义")
-                                }
-                            },
-                            backdrop = backdrop,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        GlassTextField(
-                            state = customNameState,
-                            label = if (isShell) "捷径名称（如：开关飞行模式）" else "捷径名称",
-                            useLabelAsPlaceholder = true,
-                            lineLimits = TextFieldLineLimits.SingleLine,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        GlassTextField(
-                            state = customCatState,
-                            label = if (isShell) "分组标签（如：Shell / 系统）" else "分组标签（如：支付宝 / 微信 / 自定义）",
-                            useLabelAsPlaceholder = true,
-                            lineLimits = TextFieldLineLimits.SingleLine,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (!isShell) {
+                    // Tab 0: Open Webpage Shortcut (Custom Tabs by default)
+                    0 -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             GlassTextField(
-                                state = customPkgState,
-                                label = "图标关联包名（可选）",
+                                state = webNameState,
+                                label = "捷径名称（如：GitHub、本地面板）",
                                 useLabelAsPlaceholder = true,
                                 lineLimits = TextFieldLineLimits.SingleLine,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             GlassTextField(
-                                state = customUriState,
-                                label = "Scheme 或 intent:#Intent;... 链接",
+                                state = webUrlState,
+                                label = "网址（如：https://example.com 或 127.0.0.1:9090）",
                                 useLabelAsPlaceholder = true,
-                                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 3),
+                                lineLimits = TextFieldLineLimits.SingleLine,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                        } else {
+                            Text(
+                                text = "默认通过 Custom Tabs 打开（自动补全 https://，localhost / 127.0.0.1 补全 http://）",
+                                style = MiuixTheme.textStyles.footnote2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                GlassDialogButton(
+                                    onClick = {
+                                        val normalized = ShellCustomTabDirective.normalizeUrl(webUrlState.text.toString())
+                                        if (normalized == null) {
+                                            onShowNotice("请先输入有效网址")
+                                        } else {
+                                            onTestShortcut(
+                                                AppShortcutItem(
+                                                    id = "test_web",
+                                                    name = webNameState.text.toString().trim().ifBlank { "测试网页" },
+                                                    category = "网页书签",
+                                                    packageName = "",
+                                                    uri = normalized,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                    role = GlassDialogButtonRole.Normal,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("测试打开", style = MiuixTheme.textStyles.button)
+                                }
+                                GlassDialogButton(
+                                    onClick = {
+                                        val name = webNameState.text.toString().trim()
+                                        val normalized = ShellCustomTabDirective.normalizeUrl(webUrlState.text.toString())
+                                        if (name.isEmpty() || normalized == null) {
+                                            onShowNotice("请填写名称和有效网址")
+                                            return@GlassDialogButton
+                                        }
+                                        onAddShortcut(
+                                            AppShortcutItem(
+                                                id = "",
+                                                name = name,
+                                                category = "网页书签",
+                                                packageName = "",
+                                                uri = normalized,
+                                            ),
+                                        )
+                                        webNameState.setTextAndPlaceCursorAtEnd("")
+                                        webUrlState.setTextAndPlaceCursorAtEnd("https://")
+                                        onShowNotice("已添加网页捷径「$name」")
+                                        onDismiss()
+                                    },
+                                    role = GlassDialogButtonRole.Primary,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("保存捷径", style = MiuixTheme.textStyles.button, color = MiuixTheme.colorScheme.onPrimary)
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                        }
+                    }
+
+                    // Tab 1: Root Shell Command Shortcut with 1-tap Test Launch
+                    else -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             GlassTextField(
-                                state = customShellState,
+                                state = shellNameState,
+                                label = "捷径名称（如：开关飞行模式）",
+                                useLabelAsPlaceholder = true,
+                                lineLimits = TextFieldLineLimits.SingleLine,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            GlassTextField(
+                                state = shellCatState,
+                                label = "分组标签（如：Shell / 系统）",
+                                useLabelAsPlaceholder = true,
+                                lineLimits = TextFieldLineLimits.SingleLine,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            GlassTextField(
+                                state = shellCmdState,
                                 label = "Root Shell 命令（通过 su -c 执行，10 秒超时）",
                                 useLabelAsPlaceholder = true,
                                 lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Text(
-                                text = "内置指令：evo_toast \"文案\"（-l 长显示，空串静默）、evo_customtab \"https://...\" 打开 Custom Tab；或广播 ACTION_TOAST / ACTION_OPEN_CUSTOM_TAB",
+                                text = "内置指令：evo_toast \"文案\"（-l 长显示，空串静默）、evo_customtab \"https://...\"；或广播 ACTION_TOAST / ACTION_OPEN_CUSTOM_TAB",
                                 style = MiuixTheme.textStyles.footnote2,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            GlassDialogButton(
-                                onClick = {
-                                    val cName = customNameState.text.toString().trim()
-                                    val cCat = customCatState.text.toString().trim()
-                                    if (isShell) {
-                                        val cCmd = customShellState.text.toString().trim()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                GlassDialogButton(
+                                    onClick = {
+                                        val cName = shellNameState.text.toString().trim()
+                                        val cCat = shellCatState.text.toString().trim()
+                                        val cCmd = shellCmdState.text.toString().trim()
                                         if (cCmd.isEmpty()) {
                                             onShowNotice("请先输入 Shell 命令")
                                         } else {
@@ -313,29 +273,17 @@ fun ShortcutCreatorSheet(
                                                 ),
                                             )
                                         }
-                                    } else {
-                                        val cUri = customUriState.text.toString().trim()
-                                        val cPkg = customPkgState.text.toString().trim()
-                                        if (cUri.isEmpty()) {
-                                            onShowNotice("请先输入 URI")
-                                        } else {
-                                            onTestShortcut(
-                                                AppShortcutItem("test", cName.ifBlank { "测试" }, cCat.ifBlank { "自定义" }, cPkg, cUri),
-                                            )
-                                        }
-                                    }
-                                },
-                                role = GlassDialogButtonRole.Normal,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("测试启动", style = MiuixTheme.textStyles.button)
-                            }
-                            GlassDialogButton(
-                                onClick = {
-                                    val cName = customNameState.text.toString().trim()
-                                    val cCat = customCatState.text.toString().trim()
-                                    if (isShell) {
-                                        val cCmd = customShellState.text.toString().trim()
+                                    },
+                                    role = GlassDialogButtonRole.Normal,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("测试启动", style = MiuixTheme.textStyles.button)
+                                }
+                                GlassDialogButton(
+                                    onClick = {
+                                        val cName = shellNameState.text.toString().trim()
+                                        val cCat = shellCatState.text.toString().trim()
+                                        val cCmd = shellCmdState.text.toString().trim()
                                         if (cName.isEmpty() || cCmd.isEmpty()) {
                                             onShowNotice("请填写名称和 Shell 命令")
                                             return@GlassDialogButton
@@ -349,42 +297,21 @@ fun ShortcutCreatorSheet(
                                                 shellCommand = cCmd,
                                             ),
                                         )
-                                        customNameState.setTextAndPlaceCursorAtEnd("")
-                                        customShellState.setTextAndPlaceCursorAtEnd("")
+                                        shellNameState.setTextAndPlaceCursorAtEnd("")
+                                        shellCmdState.setTextAndPlaceCursorAtEnd("")
                                         onShowNotice("Shell 捷径已保存")
                                         onDismiss()
-                                    } else {
-                                        val cUri = customUriState.text.toString().trim()
-                                        val cPkg = customPkgState.text.toString().trim()
-                                        if (cName.isEmpty() || cUri.isEmpty()) {
-                                            onShowNotice("请填写名称和 URI")
-                                            return@GlassDialogButton
-                                        }
-                                        onAddShortcut(
-                                            AppShortcutItem(
-                                                id = "",
-                                                name = cName,
-                                                category = cCat.ifBlank { "自定义" },
-                                                packageName = cPkg,
-                                                uri = cUri,
-                                            ),
-                                        )
-                                        customNameState.setTextAndPlaceCursorAtEnd("")
-                                        customUriState.setTextAndPlaceCursorAtEnd("")
-                                        onShowNotice("自定义捷径已保存")
-                                        onDismiss()
-                                    }
-                                },
-                                role = GlassDialogButtonRole.Primary,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("保存捷径", style = MiuixTheme.textStyles.button, color = MiuixTheme.colorScheme.onPrimary)
+                                    },
+                                    role = GlassDialogButtonRole.Primary,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("保存捷径", style = MiuixTheme.textStyles.button, color = MiuixTheme.colorScheme.onPrimary)
+                                }
                             }
+                            Spacer(Modifier.height(12.dp))
                         }
-                        Spacer(Modifier.height(12.dp))
                     }
                 }
-            }
             }
         }
     }

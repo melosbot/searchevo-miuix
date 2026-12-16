@@ -866,11 +866,10 @@ fun SearchEvoRoot(
             onCommitPinnedAppsOrder = viewModel::setPinnedAppOrder,
         )
 
-        // Visual 3-mode Shortcut Creator Sheet
+        // Visual 2-mode Shortcut Creator Sheet (Open Webpage / Root Shell)
         ShortcutCreatorSheet(
             show = showShortcutCreatorSheet,
             backdrop = activeBackdrop,
-            existingShortcuts = settings.shortcuts,
             onDismiss = { showShortcutCreatorSheet = false },
             onAddShortcut = viewModel::saveShortcut,
             onTestShortcut = { shortcut ->

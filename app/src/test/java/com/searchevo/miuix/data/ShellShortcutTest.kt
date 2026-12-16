@@ -414,4 +414,37 @@ class ShellShortcutTest {
         assertEquals("长提示文案", ShadowToast.getTextOfLatestToast())
         assertEquals(Toast.LENGTH_LONG, ShadowToast.getLatestToast().duration)
     }
+
+    @Test
+    fun `web bookmark shortcut opens in Custom Tabs by default and respects useCustomTabs setting`() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val shadowApp = Shadows.shadowOf(app)
+        while (shadowApp.nextStartedActivity != null) { /* drain */ }
+
+        val store = SettingsStore(app)
+        val repo = SearchRepository(app, store)
+        val webShortcut = AppShortcutItem(
+            id = "web_1",
+            name = "本地面板",
+            category = "网页书签",
+            uri = "http://127.0.0.1:9090/ui",
+        )
+
+        // Default useCustomTabs = true -> launches Chrome Custom Tabs
+        assertEquals(ShortcutLaunchResult.Launched(), repo.launchShortcut(webShortcut))
+        val customTabIntent = shadowApp.nextStartedActivity
+        assertNotNull(customTabIntent)
+        assertEquals(Intent.ACTION_VIEW, customTabIntent.action)
+        assertEquals("http://127.0.0.1:9090/ui", customTabIntent.dataString)
+        assertTrue(customTabIntent.hasExtra(CustomTabsIntent.EXTRA_SESSION))
+
+        // When user disables useCustomTabs -> falls back to plain browser ACTION_VIEW
+        store.replaceSettings(UserSettings(useCustomTabs = false))
+        assertEquals(ShortcutLaunchResult.Launched(), repo.launchShortcut(webShortcut))
+        val plainIntent = shadowApp.nextStartedActivity
+        assertNotNull(plainIntent)
+        assertEquals(Intent.ACTION_VIEW, plainIntent.action)
+        assertEquals("http://127.0.0.1:9090/ui", plainIntent.dataString)
+        assertFalse(plainIntent.hasExtra(CustomTabsIntent.EXTRA_SESSION))
+    }
 }

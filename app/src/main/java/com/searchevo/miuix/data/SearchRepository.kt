@@ -744,9 +744,22 @@ class SearchRepository(
         if (!canDispatchConfiguredIntent(intent)) {
             return ShortcutLaunchResult.Failed(ShortcutLaunchFailure.TARGET_UNAVAILABLE)
         }
+        val explicitPackage = intent.component?.packageName ?: intent.`package`
+        val isPlainWebShortcut = intent.action == Intent.ACTION_VIEW &&
+            intent.hasWebData() &&
+            explicitPackage == null &&
+            (intent.extras == null || intent.extras!!.isEmpty)
+        if (isPlainWebShortcut) {
+            val useCustomTabs = runCatching { settingsStore.settingsFlow.first().useCustomTabs }.getOrDefault(true)
+            val webUrl = intent.dataString ?: raw
+            return if (openUrl(webUrl, useCustomTabs = useCustomTabs)) {
+                ShortcutLaunchResult.Launched()
+            } else {
+                ShortcutLaunchResult.Failed(ShortcutLaunchFailure.NO_ACTIVITY)
+            }
+        }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-        val explicitPackage = intent.component?.packageName ?: intent.`package`
         val targetPackage = explicitPackage ?: shortcut.packageName.takeIf { pkg ->
             pkg.isNotBlank() && !intent.hasWebData()
         }
