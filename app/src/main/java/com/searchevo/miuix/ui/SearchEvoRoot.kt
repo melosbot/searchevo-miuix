@@ -866,11 +866,10 @@ fun SearchEvoRoot(
             onCommitPinnedAppsOrder = viewModel::setPinnedAppOrder,
         )
 
-        // Visual 4-mode Shortcut Creator Sheet
+        // Visual 3-mode Shortcut Creator Sheet
         ShortcutCreatorSheet(
             show = showShortcutCreatorSheet,
             backdrop = activeBackdrop,
-            allApps = searchState.allAppsIncludingHidden,
             existingShortcuts = settings.shortcuts,
             onDismiss = { showShortcutCreatorSheet = false },
             onAddShortcut = viewModel::saveShortcut,

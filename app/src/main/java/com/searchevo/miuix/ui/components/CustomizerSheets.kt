@@ -76,23 +76,20 @@ import top.yukonga.miuix.kmp.window.WindowDialog
 import java.util.UUID
 
 /**
- * 4-mode visual Shortcut Creator Sheet (App Picker / Curated Templates / Web Bookmark / Custom URI).
+ * 3-mode visual Shortcut Creator Sheet (Curated Templates / Web Bookmark / Custom URI & Shell).
  * Always kept composed per MIUIX GlassBottomSheet lifecycle rules.
  */
 @Composable
 fun ShortcutCreatorSheet(
     show: Boolean,
     backdrop: Backdrop?,
-    allApps: List<InstalledApp>,
     existingShortcuts: List<AppShortcutItem>,
     onDismiss: () -> Unit,
     onAddShortcut: (AppShortcutItem) -> Unit,
     onTestShortcut: (AppShortcutItem) -> Unit,
     onShowNotice: (String) -> Unit = {},
 ) {
-    val context = LocalContext.current
     var modeTab by remember { mutableIntStateOf(0) }
-    val appQueryState = rememberTextFieldState()
 
     val webNameState = rememberTextFieldState()
     val webUrlState = rememberTextFieldState("https://")
@@ -109,7 +106,7 @@ fun ShortcutCreatorSheet(
         if (show) isMounted = true
     }
 
-    val tabs = remember { listOf("选应用", "热门模板", "网页书签", "高级/命令") }
+    val tabs = remember { listOf("热门模板", "网页书签", "高级/命令") }
 
     GlassBottomSheet(
         show = show,
@@ -117,7 +114,6 @@ fun ShortcutCreatorSheet(
         onDismissFinished = {
             if (!show) {
                 isMounted = false
-                appQueryState.setTextAndPlaceCursorAtEnd("")
             }
         },
         backdrop = backdrop,
@@ -151,63 +147,8 @@ fun ShortcutCreatorSheet(
                 label = "creatorTab",
             ) { currentMode ->
                 when (currentMode) {
-                // Tab 0: Pick any installed app -> 1-tap shortcut!
+                // Tab 0: Curated 1-tap domestic & system shortcut templates
                 0 -> {
-                    GlassTextField(
-                        state = appQueryState,
-                        label = "搜索手机应用（拼音/名称）…",
-                        useLabelAsPlaceholder = true,
-                        lineLimits = TextFieldLineLimits.SingleLine,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    val appQuery = appQueryState.text.toString()
-                    val filtered = remember(allApps, appQuery) {
-                        val q = appQuery.trim()
-                        if (q.isEmpty()) allApps
-                        else allApps.filter {
-                            PinyinMatcher.score(q, it.label, it.fullPinyin, it.initials, it.packageName) > 0
-                        }
-                    }
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 16.dp),
-                    ) {
-                        items(filtered, key = { "pick_${it.packageName}" }) { app ->
-                            SheetSelectableRowCard(
-                                title = app.label,
-                                subtitle = app.packageName,
-                                onClick = {
-                                    val launchIntent = context.packageManager.getLaunchIntentForPackage(app.packageName)
-                                    val uri = launchIntent?.toUri(android.content.Intent.URI_INTENT_SCHEME)
-                                        ?: "intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=${app.packageName};end"
-                                    onAddShortcut(
-                                        AppShortcutItem(
-                                            id = "app_${app.packageName}_${UUID.randomUUID().toString().take(6)}",
-                                            name = app.label,
-                                            category = "应用直达",
-                                            packageName = app.packageName,
-                                            uri = uri,
-                                        ),
-                                    )
-                                    onShowNotice("已添加「${app.label}」到捷径")
-                                },
-                                leading = { AppIconView(app.packageName, app.label, size = 36.dp) },
-                                trailing = {
-                                    Text(
-                                        text = "+ 添加",
-                                        style = MiuixTheme.textStyles.footnote1,
-                                        color = MiuixTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                },
-                            )
-                        }
-                    }
-                }
-
-                // Tab 1: Curated 1-tap domestic & system shortcut templates
-                1 -> {
                     val existingUris = remember(existingShortcuts) { existingShortcuts.map { it.uri }.toSet() }
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth(),
@@ -237,8 +178,8 @@ fun ShortcutCreatorSheet(
                     }
                 }
 
-                // Tab 2: Quick Web Bookmark Shortcut
-                2 -> {
+                // Tab 1: Quick Web Bookmark Shortcut
+                1 -> {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassTextField(
                             state = webNameState,
