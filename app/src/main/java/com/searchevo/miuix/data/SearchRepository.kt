@@ -704,20 +704,32 @@ class SearchRepository(
             val command = shortcut.shellCommand.trim()
             if (command.isEmpty()) return ShortcutLaunchResult.Failed(ShortcutLaunchFailure.INVALID_URI)
             val result = rootShellExecutor.execute(command)
+            val customTabUrl = result.customTabUrl
+            val customTabOpened = if (customTabUrl != null) {
+                openUrl(customTabUrl, useCustomTabs = true)
+            } else {
+                null
+            }
+            val effectiveToast = when {
+                result.toastMessage != null -> result.toastMessage
+                customTabOpened == true -> ""
+                customTabOpened == false -> "无法打开 Custom Tab"
+                else -> null
+            }
             return when (result.status) {
                 RootShellStatus.SUCCESS -> ShortcutLaunchResult.Launched(
-                    toastMessage = result.toastMessage,
+                    toastMessage = effectiveToast,
                     toastLong = result.toastLong,
                 )
                 RootShellStatus.ROOT_UNAVAILABLE -> ShortcutLaunchResult.Failed(ShortcutLaunchFailure.ROOT_UNAVAILABLE)
                 RootShellStatus.TIMEOUT -> ShortcutLaunchResult.Failed(
                     reason = ShortcutLaunchFailure.SHELL_TIMEOUT,
-                    toastMessage = result.toastMessage,
+                    toastMessage = effectiveToast,
                     toastLong = result.toastLong,
                 )
                 RootShellStatus.FAILED -> ShortcutLaunchResult.Failed(
                     reason = ShortcutLaunchFailure.SHELL_FAILED,
-                    toastMessage = result.toastMessage,
+                    toastMessage = effectiveToast,
                     toastLong = result.toastLong,
                 )
             }

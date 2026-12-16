@@ -27,6 +27,10 @@ data class RootShellResult(
      */
     val toastMessage: String? = null,
     val toastLong: Boolean = false,
+    /**
+     * Custom Tabs URL emitted by the script via `evo_customtab "https://..."` or `EVO_CUSTOMTAB:...`.
+     */
+    val customTabUrl: String? = null,
 )
 
 internal object ShellToastDirective {
@@ -40,6 +44,9 @@ internal object ShellToastDirective {
                 "if [ \"\$1\" = \"-l\" ] || [ \"\$1\" = \"--long\" ]; then " +
                 "shift; echo \"\"; echo \"${PREFIX_LONG}\$*\"; " +
                 "else echo \"\"; echo \"${PREFIX_SHORT}\$*\"; fi; }\n",
+        )
+        append(
+            "evo_customtab() { echo \"\"; echo \"${ShellCustomTabDirective.PREFIX}\$*\"; }\n",
         )
         append(command)
     }
@@ -55,6 +62,52 @@ internal object ShellToastDirective {
                 trimmedStart.removePrefix(PREFIX_SHORT).trim().take(MAX_TOAST_CHARS) to false
             }
             else -> null
+        }
+    }
+}
+
+internal object ShellCustomTabDirective {
+    const val PREFIX = "EVO_CUSTOMTAB:"
+    const val PREFIX_ALT = "EVO_CUSTOM_TAB:"
+    const val MAX_URL_CHARS = 2_048
+
+    /** Returns a normalized http(s) URL if the line is a Custom Tab directive, or `null` otherwise. */
+    fun parseLine(line: String): String? {
+        val trimmedStart = line.trimStart()
+        val raw = when {
+            trimmedStart.startsWith(PREFIX) -> trimmedStart.removePrefix(PREFIX)
+            trimmedStart.startsWith(PREFIX_ALT) -> trimmedStart.removePrefix(PREFIX_ALT)
+            else -> return null
+        }
+        return normalizeUrl(raw)
+    }
+
+    /** Normalizes and validates an http(s) URL; returns `null` if blank or non-http(s). */
+    fun normalizeUrl(raw: String?): String? {
+        val trimmed = raw?.trim()?.take(MAX_URL_CHARS).orEmpty()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
+        return when {
+            trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            trimmed.contains("://") -> null
+            else -> {
+                val authority = trimmed.substringBefore('/').substringBefore('?').substringBefore('#')
+                val colonIdx = authority.indexOf(':')
+                if (colonIdx > 0) {
+                    val afterColon = authority.substring(colonIdx + 1)
+                    if (afterColon.isEmpty() || !afterColon.all { it.isDigit() }) return null
+                } else if (colonIdx == 0) {
+                    return null
+                }
+                val host = authority.substringBefore(':').lowercase()
+                val defaultScheme = if (host == "localhost" || host == "127.0.0.1" || host == "::1") {
+                    "http://"
+                } else {
+                    "https://"
+                }
+                "$defaultScheme$trimmed"
+            }
         }
     }
 }
@@ -90,6 +143,7 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
                 exitCode = primary.exitCode,
                 toastMessage = primary.toastMessage,
                 toastLong = primary.toastLong,
+                customTabUrl = primary.customTabUrl,
             )
             RootShellStatus.FAILED -> {
                 // Magisk / KernelSU / APatch return a non-zero exit code when root is denied
@@ -101,6 +155,7 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
                         exitCode = primary.exitCode,
                         toastMessage = primary.toastMessage,
                         toastLong = primary.toastLong,
+                        customTabUrl = primary.customTabUrl,
                     )
                 } else {
                     RootShellResult(RootShellStatus.ROOT_UNAVAILABLE, primary.exitCode)
@@ -120,6 +175,7 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
         val output: String = "",
         val toastMessage: String? = null,
         val toastLong: Boolean = false,
+        val customTabUrl: String? = null,
     )
 
     private suspend fun runSuCommand(
@@ -132,6 +188,7 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
         var drainThread: Thread? = null
         val captured = StringBuilder()
         val lastToast = AtomicReference<Pair<String, Boolean>?>(null)
+        val lastCustomTabUrl = AtomicReference<String?>(null)
 
         try {
             process = ProcessBuilder("su", "-c", command)
@@ -147,6 +204,9 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
                             if (parseToastDirectives) {
                                 ShellToastDirective.parseLine(line)?.let { parsed ->
                                     lastToast.set(parsed)
+                                }
+                                ShellCustomTabDirective.parseLine(line)?.let { url ->
+                                    lastCustomTabUrl.set(url)
                                 }
                             }
                             if (remainingCapture > 0) {
@@ -170,6 +230,7 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
                     status = RootShellStatus.TIMEOUT,
                     toastMessage = toast?.first,
                     toastLong = toast?.second ?: false,
+                    customTabUrl = lastCustomTabUrl.get(),
                 )
             }
             drainThread.join(250L)
@@ -182,6 +243,7 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
                     output = captured.toString(),
                     toastMessage = toast?.first,
                     toastLong = toast?.second ?: false,
+                    customTabUrl = lastCustomTabUrl.get(),
                 )
             } else {
                 ProcessOutcome(
@@ -190,6 +252,7 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
                     output = captured.toString(),
                     toastMessage = toast?.first,
                     toastLong = toast?.second ?: false,
+                    customTabUrl = lastCustomTabUrl.get(),
                 )
             }
         } catch (_: IOException) {

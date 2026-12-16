@@ -500,7 +500,7 @@ fun ShortcutEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    text = "自定义吐司：evo_toast \"文案\"（-l 长显示，空串静默）或广播 com.searchevo.miuix.ACTION_TOAST",
+                    text = "内置指令：evo_toast \"文案\"（-l 长显示，空串静默）、evo_customtab \"https://...\"；或广播 ACTION_TOAST / ACTION_OPEN_CUSTOM_TAB",
                     style = MiuixTheme.textStyles.footnote2,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
