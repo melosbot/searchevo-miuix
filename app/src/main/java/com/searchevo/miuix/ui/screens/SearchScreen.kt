@@ -483,33 +483,27 @@ fun SearchScreen(
                             }
                             Spacer(Modifier.width(8.dp))
                             if (directMatch != null) {
-                                Box(
+                                Row(
                                     modifier = Modifier
-                                        .size(34.dp)
                                         .clip(CircleShape)
-                                        .clickable { onLaunchCopyDirect(directMatch) },
-                                    contentAlignment = Alignment.Center,
+                                        .background(MiuixTheme.colorScheme.primaryContainer, CircleShape)
+                                        .clickable { onLaunchCopyDirect(directMatch) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     EvoSymbolIcon(
                                         symbol = MiuixIcons.Symbol.OpenWithOtherApp,
-                                        contentDescription = "用${directMatch.appName}打开",
-                                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                        size = EvoIcons.SizeRow,
+                                        contentDescription = null,
+                                        tint = MiuixTheme.colorScheme.onPrimaryContainer,
+                                        size = EvoIcons.SizeInline,
                                     )
-                                }
-                                Spacer(Modifier.width(4.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .clickable { onOpenJieba(clip) },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    EvoSymbolIcon(
-                                        symbol = MiuixIcons.Symbol.Cut,
-                                        contentDescription = "分词",
-                                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                        size = EvoIcons.SizeRow,
+                                    Text(
+                                        text = directMatch.appName,
+                                        style = MiuixTheme.textStyles.footnote1,
+                                        color = MiuixTheme.colorScheme.onPrimaryContainer,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
                                     )
                                 }
                             } else {

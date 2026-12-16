@@ -60,6 +60,24 @@ internal object CopyDirectRules {
             CopyDirectRule(
                 name = "Telegram",
                 packageName = "org.telegram.messenger",
+                triggers = listOf("https?://(?:www\\.)?t\\.me/(?:\\+[^\\s/?#]+|[^\\s/?#]+/\\d+)"),
+                template = "\${url:input}",
+            ),
+            CopyDirectRule(
+                name = "Telegram",
+                packageName = "org.telegram.messenger.web",
+                triggers = listOf("https?://(?:www\\.)?t\\.me/(?:\\+[^\\s/?#]+|[^\\s/?#]+/\\d+)"),
+                template = "\${url:input}",
+            ),
+            CopyDirectRule(
+                name = "Telegram",
+                packageName = "org.thunderdog.challegram",
+                triggers = listOf("https?://(?:www\\.)?t\\.me/(?:\\+[^\\s/?#]+|[^\\s/?#]+/\\d+)"),
+                template = "\${url:input}",
+            ),
+            CopyDirectRule(
+                name = "Telegram",
+                packageName = "org.telegram.messenger",
                 triggers = listOf(".*t\\.me\\/.*"),
                 extract = listOf("https?:\\/\\/(?:www\\.)?t\\.me\\/([^\\/?#\\s]+)"),
                 template = "tg:resolve?domain=\${r1}",
@@ -116,7 +134,7 @@ internal object CopyDirectRules {
                 name = "微博",
                 packageName = "com.sina.weibo",
                 triggers = listOf(".*weibo\\.com.*"),
-                extract = listOf(".*weibo\\.com/\\d+/(\\d+).*"),
+                extract = listOf(".*weibo\\.com/\\d+/([0-9A-Za-z]+).*"),
                 template = "sinaweibo://detail?mblogid=\${p1}",
                 parse = true,
             ),
@@ -125,6 +143,12 @@ internal object CopyDirectRules {
                 packageName = "com.xunmeng.pinduoduo",
                 triggers = listOf(".*yangkeduo\\.com.*"),
                 template = "\${url:input}",
+            ),
+            CopyDirectRule(
+                name = "闲鱼",
+                packageName = "com.taobao.idlefish",
+                triggers = listOf("(?i)https?://(?:[^\\s]*\\.)?goofish\\.com/[^\\s]+", "闲鱼.*m\\.tb\\.cn|m\\.tb\\.cn.*闲鱼"),
+                template = "fleamarket://2.taobao.com/onepiece?h5Url=\${url:input}",
             ),
             CopyDirectRule(
                 name = "淘宝",
@@ -158,18 +182,10 @@ internal object CopyDirectRules {
             CopyDirectRule(
                 name = "酷安",
                 packageName = "com.coolapk.market",
-                triggers = listOf("https?://(?:www\\.)?coolapk\\.com/.+"),
-                extract = listOf("https?://(.+)"),
+                triggers = listOf("https?://(?:www\\.)?coolapk\\.com/[^\\s]+"),
+                extract = listOf("https?://([^\\s<>\"“”‘’\\p{IsHan}，。！？；：、（）【】]+)"),
                 template = "intent://\${raw:r1}#Intent;scheme=coolmarket;package=com.coolapk.market;end",
                 isIntentUri = true,
-            ),
-            CopyDirectRule(
-                name = "闲鱼",
-                packageName = "com.taobao.idlefish",
-                triggers = listOf(".*m\\.tb\\.cn.*"),
-                extract = listOf(".*(https:.*) .*"),
-                template = "fleamarket://2.taobao.com/onepiece?h5Url=\${url:input}",
-                parse = true,
             ),
             CopyDirectRule(
                 name = "阿里云盘",
@@ -213,6 +229,18 @@ internal object CopyDirectRules {
                 parse = true,
             ),
             CopyDirectRule(
+                name = "小红书",
+                packageName = "com.xingin.xhs",
+                triggers = listOf("(?i)https?://xhslink\\.com/[^\\s]+"),
+                template = "\${url:input}",
+            ),
+            CopyDirectRule(
+                name = "小红书",
+                packageName = "com.xingin.xhs",
+                triggers = listOf("(?i)https?://xhslink\\.com/[^\\s]+"),
+                template = "",
+            ),
+            CopyDirectRule(
                 name = "抖音极速版",
                 packageName = "com.ss.android.ugc.aweme.lite",
                 triggers = listOf("(?i)https?://v\\.douyin\\.com/[A-Za-z0-9_-]+/?"),
@@ -233,7 +261,7 @@ internal object CopyDirectRules {
             CopyDirectRule(
                 name = "知乎",
                 packageName = "com.zhihu.android",
-                triggers = listOf("(?i)https?://(?:www\\.)?zhihu\\.com/(?:question|answer)/\\d+"),
+                triggers = listOf("(?i)https?://(?:(?:www|zhuanlan)\\.)?zhihu\\.com/(?:question|answer|p)/\\d+"),
                 template = "\${url:input}",
             ),
             CopyDirectRule(
@@ -359,8 +387,8 @@ internal object CopyDirectRules {
             CopyDirectRule(
                 name = "淘宝",
                 packageName = "com.taobao.taobao",
-                triggers = listOf("[_\\\$￥₳€£][a-zA-Z0-9]{6,20}[_\\\$￥₳€£]"),
-                extract = listOf("([_\\\$￥₳€£][a-zA-Z0-9]{6,20}[_\\\$￥₳€£])"),
+                triggers = listOf("[\\\$￥₳€£₴¢][a-zA-Z0-9]{6,20}[\\\$￥₳€£₴¢]"),
+                extract = listOf("([\\\$￥₳€£₴¢][a-zA-Z0-9]{6,20}[\\\$￥₳€£₴¢])"),
                 template = "",
             ),
             CopyDirectRule(
@@ -380,11 +408,32 @@ internal object CopyDirectRules {
                 skipUrlText = true,
             ),
             CopyDirectRule(
+                name = "菜鸟",
+                packageName = "com.cainiao.wireless",
+                triggers = listOf("\\b(?:SF|YT|YTO|ZTO|STO|YD|EMS|JD|JDB|JDC|JDD|JDG|JT|DPK|DPL|HTKY)\\d{9,20}\\b", "\\b[A-Z]{2}\\d{9}[A-Z]{2}\\b", "\\b50\\d{11}\\b", "\\b7\\d{12,13}\\b", "\\b43\\d{13}\\b", "\\b46\\d{13}\\b", "\\b79\\d{13}\\b", "\\b777\\d{12}\\b", "\\b77203\\d{10}\\b", "\\b7353\\d{10}\\b", "\\b43415\\d{10}\\b", "\\b31250\\d{10}\\b", "\\b268\\d{9}\\b", "\\b368\\d{9}\\b", "\\b58\\d{10}\\b"),
+                template = "",
+                skipUrlText = true,
+            ),
+            CopyDirectRule(
                 name = "快递100",
                 packageName = "com.Kingdee.Express",
                 triggers = listOf("\\b(?:SF|YT|YTO|ZTO|STO|YD|EMS|JD|JDB|JDC|JDD|JDG|JT|DPK|DPL|HTKY)\\d{9,20}\\b", "\\b[A-Z]{2}\\d{9}[A-Z]{2}\\b", "\\b50\\d{11}\\b", "\\b7\\d{12,13}\\b", "\\b43\\d{13}\\b", "\\b46\\d{13}\\b", "\\b79\\d{13}\\b", "\\b777\\d{12}\\b", "\\b77203\\d{10}\\b", "\\b7353\\d{10}\\b", "\\b43415\\d{10}\\b", "\\b31250\\d{10}\\b", "\\b268\\d{9}\\b", "\\b368\\d{9}\\b", "\\b58\\d{10}\\b"),
                 extract = listOf("\\b([A-Z]{2}\\d{9}[A-Z]{2}|\\d{9,22})\\b"),
                 template = "",
+                skipUrlText = true,
+            ),
+            CopyDirectRule(
+                name = "顺丰速运",
+                packageName = "com.sf.activity",
+                triggers = listOf("\\bSF\\d{10,15}\\b"),
+                template = "",
+                skipUrlText = true,
+            ),
+            CopyDirectRule(
+                name = "支付宝查快递",
+                packageName = "com.eg.android.AlipayGphone",
+                triggers = listOf("\\b(?:SF|YT|YTO|ZTO|STO|YD|EMS|JD|JDB|JDC|JDD|JDG|JT|DPK|DPL|HTKY)\\d{9,20}\\b", "\\b[A-Z]{2}\\d{9}[A-Z]{2}\\b", "\\b50\\d{11}\\b", "\\b7\\d{12,13}\\b", "\\b43\\d{13}\\b", "\\b46\\d{13}\\b", "\\b79\\d{13}\\b", "\\b777\\d{12}\\b", "\\b77203\\d{10}\\b", "\\b7353\\d{10}\\b", "\\b43415\\d{10}\\b", "\\b31250\\d{10}\\b", "\\b268\\d{9}\\b", "\\b368\\d{9}\\b", "\\b58\\d{10}\\b"),
+                template = "alipays://platformapi/startapp?appId=20000754",
                 skipUrlText = true,
             ),
             CopyDirectRule(

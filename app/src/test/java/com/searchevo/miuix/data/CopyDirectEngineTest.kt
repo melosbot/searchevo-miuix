@@ -9,8 +9,8 @@ import org.junit.Test
 class CopyDirectEngineTest {
 
     @Test
-    fun `built-in rules cover all 58 TaplusEnhance app rules plus Telegram X and compile cleanly`() {
-        assertEquals(59, CopyDirectRules.builtIn.size)
+    fun `built-in rules cover all TaplusEnhance app rules plus Telegram X and audited fallbacks`() {
+        assertEquals(67, CopyDirectRules.builtIn.size)
         CopyDirectRules.builtIn.forEach { rule ->
             assertTrue("rule ${rule.name} must bind a packageName", rule.packageName.isNotBlank())
             assertTrue("rule ${rule.name} must have triggers", rule.triggerRegexes.isNotEmpty())
@@ -47,13 +47,30 @@ class CopyDirectEngineTest {
         val biliShort = CopyDirectEngine.matchCandidates("【视频】 https://b23.tv/abcDEF12").first()
         assertEquals("https://b23.tv/abcDEF12", biliShort.destinationUri)
 
-        // Coolapk intent:// with raw:r1 (no double encoding of slashes)
-        val coolapk = CopyDirectEngine.matchCandidates("https://www.coolapk.com/feed/123456").first()
+        // Coolapk intent:// with raw:r1 cleanly strips trailing Chinese text (no broken URI)
+        val coolapk = CopyDirectEngine.matchCandidates("看看这个 https://www.coolapk.com/feed/123456 太强了").first()
         assertTrue(coolapk.isIntentUri)
         assertEquals(
             "intent://www.coolapk.com/feed/123456#Intent;scheme=coolmarket;package=com.coolapk.market;end",
             coolapk.destinationUri,
         )
+
+        // Weibo alphanumeric post ID, Xiaohongshu xhslink short URL, Idlefish goofish, Zhihu zhuanlan
+        val weibo = CopyDirectEngine.matchCandidates("https://weibo.com/123456789/O8xYzAbCd").first()
+        assertEquals("sinaweibo://detail?mblogid=O8xYzAbCd", weibo.destinationUri)
+
+        val xhsShort = CopyDirectEngine.matchCandidates("好物分享 http://xhslink.com/a/AbCdEf12 复制打开").first()
+        assertEquals("com.xingin.xhs", xhsShort.packageName)
+        assertEquals("http://xhslink.com/a/AbCdEf12", xhsShort.destinationUri)
+
+        val idlefish = CopyDirectEngine.matchCandidates("【闲鱼】https://m.tb.cn/h.g123456 快来捡漏").first()
+        assertEquals("com.taobao.idlefish", idlefish.packageName)
+
+        val zhihuCol = CopyDirectEngine.matchCandidates("https://zhuanlan.zhihu.com/p/654321000").first()
+        assertEquals("com.zhihu.android", zhihuCol.packageName)
+
+        // Underscore code identifier must not false-trigger Taobao share code
+        assertTrue(CopyDirectEngine.matchCandidates("_privateToken12345_").toList().isEmpty())
     }
 
     @Test
@@ -83,6 +100,14 @@ class CopyDirectEngineTest {
         assertEquals("guoguo://go/query_package_pro", cainiao.destinationUri)
         assertEquals("1", cainiao.extras["operationType"])
         assertEquals("SF1234567890123", cainiao.extras["mailNo"])
+
+        // YT tracking numbers are uppercase-only and include Cainiao launcher + Alipay fallbacks
+        val ytCandidates = CopyDirectEngine.matchCandidates("YT7658762372062").toList()
+        assertEquals("com.cainiao.wireless", ytCandidates[0].packageName)
+        assertEquals("YT7658762372062", ytCandidates[0].extras["mailNo"])
+        assertTrue(ytCandidates.any { it.packageName == "com.cainiao.wireless" && it.destinationUri.isEmpty() })
+        assertTrue(ytCandidates.any { it.packageName == "com.eg.android.AlipayGphone" })
+        assertTrue(CopyDirectEngine.matchCandidates("yt7658762372062").toList().isEmpty())
 
         val taobaoCode = CopyDirectEngine.matchCandidates("复制打开淘宝 ￥Ab12Cd34Ef￥ 抢购").first()
         assertEquals("com.taobao.taobao", taobaoCode.packageName)
@@ -126,8 +151,16 @@ class CopyDirectEngineTest {
     }
 
     @Test
-    fun `telegram X package is included as fallback candidate`() {
+    fun `telegram X package and invite or post links are supported`() {
         val candidates = CopyDirectEngine.matchCandidates("https://t.me/searchevo_channel").toList()
         assertNotNull(candidates.firstOrNull { it.packageName == "org.thunderdog.challegram" })
+
+        val post = CopyDirectEngine.matchCandidates("https://t.me/searchevo_channel/42").first()
+        assertEquals("org.telegram.messenger", post.packageName)
+        assertEquals("https://t.me/searchevo_channel/42", post.destinationUri)
+
+        val invite = CopyDirectEngine.matchCandidates("https://t.me/+AbCdEf12345").first()
+        assertEquals("org.telegram.messenger", invite.packageName)
+        assertEquals("https://t.me/+AbCdEf12345", invite.destinationUri)
     }
 }

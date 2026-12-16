@@ -1142,29 +1142,39 @@ private fun OverlayQuickSearchPanel(
                                                                     modifier = Modifier.weight(1f),
                                                                 )
                                                                 if (directMatch != null) {
+                                                                    Row(
+                                                                        modifier = Modifier
+                                                                            .clip(CircleShape)
+                                                                            .background(MiuixTheme.colorScheme.primaryContainer, CircleShape)
+                                                                            .clickable { onLaunchCopyDirect(directMatch) }
+                                                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                                    ) {
+                                                                        EvoSymbolIcon(
+                                                                            MiuixIcons.Symbol.OpenWithOtherApp,
+                                                                            contentDescription = null,
+                                                                            tint = MiuixTheme.colorScheme.onPrimaryContainer,
+                                                                            size = 14.dp,
+                                                                        )
+                                                                        Text(
+                                                                            text = directMatch.appName,
+                                                                            style = MiuixTheme.textStyles.footnote2,
+                                                                            color = MiuixTheme.colorScheme.onPrimaryContainer,
+                                                                            fontWeight = FontWeight.Medium,
+                                                                            maxLines = 1,
+                                                                        )
+                                                                    }
+                                                                } else {
                                                                     Box(
                                                                         modifier = Modifier
                                                                             .size(30.dp)
                                                                             .clip(CircleShape)
-                                                                            .clickable { onLaunchCopyDirect(directMatch) },
+                                                                            .clickable { onOpenJieba(state.clipboardText) },
                                                                         contentAlignment = Alignment.Center,
                                                                     ) {
-                                                                        EvoSymbolIcon(
-                                                                            MiuixIcons.Symbol.OpenWithOtherApp,
-                                                                            contentDescription = "用${directMatch.appName}打开",
-                                                                            tint = fgSecondary,
-                                                                            size = EvoIcons.SizeInline,
-                                                                        )
+                                                                        EvoSymbolIcon(MiuixIcons.Symbol.Cut, contentDescription = "分词", tint = fgSecondary, size = EvoIcons.SizeInline)
                                                                     }
-                                                                }
-                                                                Box(
-                                                                    modifier = Modifier
-                                                                        .size(30.dp)
-                                                                        .clip(CircleShape)
-                                                                        .clickable { onOpenJieba(state.clipboardText) },
-                                                                    contentAlignment = Alignment.Center,
-                                                                ) {
-                                                                    EvoSymbolIcon(MiuixIcons.Symbol.Cut, contentDescription = "分词", tint = fgSecondary, size = EvoIcons.SizeInline)
                                                                 }
                                                             }
                                                         }
