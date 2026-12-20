@@ -35,6 +35,7 @@
 
 - [AndroidX / Compose](https://developer.android.com/jetpack/androidx)、[Miuix](https://github.com/compose-miuix-ui/miuix)、Kotlin、协程、序列化和 [OpenCV](https://opencv.org/license/) 主要采用 Apache-2.0。CameraX Core 的发布元数据另列 BSD 许可。
 - [ONNX Runtime](https://github.com/microsoft/onnxruntime/blob/v1.21.1/LICENSE) 使用 MIT 许可；[ZXing](https://github.com/zxing/zxing/blob/zxing-3.5.3/LICENSE) 使用 Apache-2.0 并附有第三方条款。
+- [Shizuku API](https://github.com/RikkaApps/Shizuku-API/tree/v13.1.5)（`dev.rikka.shizuku:api/provider:13.1.5`）使用 Apache-2.0；项目仅在用户安装并授权 Shizuku 时调用其 UserService。
 - 测试使用 JUnit 4（EPL-1.0）和 Robolectric（MIT）。
 
 以上是源码来源说明，不是完整的二进制依赖清单。分发 APK 时还应按具体变体核对传递依赖、原生库和相应的许可、版权与通知要求。

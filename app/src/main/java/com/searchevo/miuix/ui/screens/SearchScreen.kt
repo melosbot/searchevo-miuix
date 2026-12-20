@@ -1,6 +1,8 @@
 package com.searchevo.miuix.ui.screens
 
 import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -341,10 +343,17 @@ fun SearchScreen(
                                     onClick = {
                                         val input = queryField.text.toString()
                                         val q = EngineTags.resolve(input, settings.engines)?.second ?: input.trim()
-                                        if (q.isEmpty()) {
-                                            onShowNotice("请输入关键词后点击「${engine.name}」搜索")
+                                        val effectiveQuery = q.ifEmpty {
+                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            val clip = clipboard?.primaryClip
+                                            if (clip == null || clip.itemCount == 0) "" else {
+                                                clip.getItemAt(0).coerceToText(context)?.toString()?.trim().orEmpty()
+                                            }
+                                        }
+                                        if (effectiveQuery.isEmpty()) {
+                                            onShowNotice("剪贴板为空")
                                         } else {
-                                            onSearchEngine(engine, q)
+                                            onSearchEngine(engine, effectiveQuery)
                                         }
                                     },
                                 )

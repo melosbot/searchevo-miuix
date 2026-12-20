@@ -437,7 +437,7 @@ fun SearchEvoRoot(
                         viewModel.launchApp(app.packageName) { launched, wasFrozen ->
                             if (wasFrozen) {
                                 showNotice(
-                                    if (launched) "已通过 Root 解冻并启动「${app.label}」" else "解冻失败：请授予 Root 权限",
+                                    if (launched) "已解冻并启动「${app.label}」" else "解冻失败：请授权 Root 或 Shizuku",
                                 )
                             } else if (!launched) {
                                 showNotice("无法启动「${app.label}」")
@@ -858,7 +858,7 @@ fun SearchEvoRoot(
                 if (app.isFrozen) {
                     viewModel.launchApp(app.packageName) { launched, _ ->
                         showNotice(
-                            if (launched) "已通过 Root 解冻并打开「${app.label}」" else "解冻失败：请授予 Root 权限",
+                            if (launched) "已解冻并打开「${app.label}」" else "解冻失败：请授权 Root 或 Shizuku",
                         )
                     }
                 } else {

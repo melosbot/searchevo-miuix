@@ -1,7 +1,19 @@
 package com.searchevo.miuix.data
 
+import android.content.ComponentName
+import android.content.Context
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.IBinder
+import com.searchevo.miuix.BuildConfig
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import rikka.shizuku.Shizuku
 import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
@@ -31,6 +43,8 @@ data class RootShellResult(
      * Custom Tabs URL emitted by the script via `evo_customtab "https://..."` or `EVO_CUSTOMTAB:...`.
      */
     val customTabUrl: String? = null,
+    /** Bounded combined stdout/stderr, used by foreground-package detection. */
+    val output: String = "",
 )
 
 internal object ShellToastDirective {
@@ -132,6 +146,7 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
         val primary = runSuCommand(
             command = ShellToastDirective.wrapCommand(trimmed),
             timeoutMs = timeoutMs,
+            captureOutput = true,
             parseToastDirectives = true,
         )
         return when (primary.status) {
@@ -144,6 +159,7 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
                 toastMessage = primary.toastMessage,
                 toastLong = primary.toastLong,
                 customTabUrl = primary.customTabUrl,
+                output = primary.output,
             )
             RootShellStatus.FAILED -> {
                 // Magisk / KernelSU / APatch return a non-zero exit code when root is denied
@@ -156,6 +172,7 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
                         toastMessage = primary.toastMessage,
                         toastLong = primary.toastLong,
                         customTabUrl = primary.customTabUrl,
+                        output = primary.output,
                     )
                 } else {
                     RootShellResult(RootShellStatus.ROOT_UNAVAILABLE, primary.exitCode)
@@ -272,5 +289,143 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
     companion object {
         private const val PROBE_TIMEOUT_MS = 2_500L
         private const val MAX_CAPTURE_BYTES = 4_096
+    }
+}
+
+/** Root first, then Shizuku when the device has no usable su binary. */
+internal class FallbackRootShellExecutor(
+    context: Context,
+    private val root: RootShellExecutor = DefaultRootShellExecutor(),
+    private val shizuku: RootShellExecutor = ShizukuShellExecutor(context.applicationContext),
+) : RootShellExecutor {
+
+    override suspend fun execute(command: String, timeoutMs: Long): RootShellResult {
+        val rootResult = root.execute(command, timeoutMs)
+        return if (rootResult.status == RootShellStatus.ROOT_UNAVAILABLE) {
+            shizuku.execute(command, timeoutMs)
+        } else {
+            rootResult
+        }
+    }
+}
+
+/** Executes shell commands through a Shizuku UserService when the user has granted access. */
+internal class ShizukuShellExecutor(
+    private val context: Context,
+) : RootShellExecutor {
+
+    private val bindMutex = Mutex()
+    private val userServiceArgs = Shizuku.UserServiceArgs(
+        ComponentName(context, ShizukuShellUserService::class.java),
+    )
+        .daemon(false)
+        .processNameSuffix("shell")
+        .debuggable(BuildConfig.DEBUG)
+        .version(BuildConfig.VERSION_CODE)
+
+    @Volatile
+    private var service: IShizukuShellService? = null
+
+    @Volatile
+    private var connection: ServiceConnection? = null
+
+    override suspend fun execute(command: String, timeoutMs: Long): RootShellResult = withContext(Dispatchers.IO) {
+        if (command.trim().isEmpty()) return@withContext RootShellResult(RootShellStatus.FAILED)
+        if (!ensurePermission()) return@withContext RootShellResult(RootShellStatus.ROOT_UNAVAILABLE)
+
+        val remote = obtainService() ?: return@withContext RootShellResult(RootShellStatus.ROOT_UNAVAILABLE)
+        val bundle = runCatching { remote.execute(command, timeoutMs) }.getOrElse {
+            clearDisconnectedService()
+            return@withContext RootShellResult(RootShellStatus.ROOT_UNAVAILABLE)
+        }
+        fromRemoteBundle(bundle)
+    }
+
+    private suspend fun ensurePermission(): Boolean {
+        if (!Shizuku.pingBinder() || Shizuku.isPreV11()) return false
+        return runCatching {
+            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                true
+            } else if (Shizuku.shouldShowRequestPermissionRationale()) {
+                false
+            } else {
+                val result = CompletableDeferred<Boolean>()
+                val listener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+                    if (requestCode == REQUEST_CODE) {
+                        result.complete(grantResult == PackageManager.PERMISSION_GRANTED)
+                    }
+                }
+                Shizuku.addRequestPermissionResultListener(listener)
+                try {
+                    Shizuku.requestPermission(REQUEST_CODE)
+                    withTimeoutOrNull(PERMISSION_REQUEST_TIMEOUT_MS) { result.await() } == true
+                } finally {
+                    Shizuku.removeRequestPermissionResultListener(listener)
+                }
+            }
+        }.getOrDefault(false)
+    }
+
+    private suspend fun obtainService(): IShizukuShellService? = bindMutex.withLock {
+        service?.takeIf { it.asBinder().pingBinder() }?.let { return@withLock it }
+
+        val ready = CompletableDeferred<IShizukuShellService?>()
+        val newConnection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                val remote = IShizukuShellService.Stub.asInterface(binder)
+                service = remote
+                ready.complete(remote)
+            }
+
+            override fun onServiceDisconnected(name: ComponentName) {
+                service = null
+                if (!ready.isCompleted) ready.complete(null)
+            }
+        }
+        connection = newConnection
+        try {
+            Shizuku.bindUserService(userServiceArgs, newConnection)
+        } catch (_: Throwable) {
+            connection = null
+            ready.complete(null)
+        }
+        val remote = withTimeoutOrNull(SERVICE_BIND_TIMEOUT_MS) { ready.await() }
+        if (remote == null) {
+            connection = null
+            runCatching { Shizuku.unbindUserService(userServiceArgs, newConnection, false) }
+        }
+        remote
+    }
+
+    private fun clearDisconnectedService() {
+        service = null
+        val oldConnection = connection ?: return
+        connection = null
+        runCatching { Shizuku.unbindUserService(userServiceArgs, oldConnection, false) }
+    }
+
+    private fun fromRemoteBundle(bundle: android.os.Bundle): RootShellResult {
+        val output = bundle.getString(ShizukuShellProtocol.KEY_OUTPUT).orEmpty()
+        val toast = output.lineSequence().mapNotNull(ShellToastDirective::parseLine).lastOrNull()
+        val customTab = output.lineSequence().mapNotNull(ShellCustomTabDirective::parseLine).lastOrNull()
+        val status = when (bundle.getInt(ShizukuShellProtocol.KEY_STATUS, ShizukuShellProtocol.STATUS_FAILED)) {
+            ShizukuShellProtocol.STATUS_SUCCESS -> RootShellStatus.SUCCESS
+            ShizukuShellProtocol.STATUS_TIMEOUT -> RootShellStatus.TIMEOUT
+            else -> RootShellStatus.FAILED
+        }
+        return RootShellResult(
+            status = status,
+            exitCode = bundle.getInt(ShizukuShellProtocol.KEY_EXIT_CODE, -1),
+            toastMessage = toast?.first,
+            toastLong = toast?.second ?: false,
+            customTabUrl = customTab,
+            output = output,
+        )
+    }
+
+    private companion object {
+        const val REQUEST_CODE = 1907
+        const val PERMISSION_REQUEST_TIMEOUT_MS = 30_000L
+        const val SERVICE_BIND_TIMEOUT_MS = 10_000L
     }
 }

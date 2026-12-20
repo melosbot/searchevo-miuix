@@ -11,6 +11,8 @@
 - **Shell 自定义吐司与 Custom Tabs 接口**：
   - 内置 `evo_toast "文案"`（`-l` 长显示、空串静默）与 `evo_customtab "http://..."` 辅助函数，同时解析标准输出中的 `EVO_TOAST:`、`EVO_TOAST_LONG:`、`EVO_CUSTOMTAB:` / `EVO_CUSTOM_TAB:` 指令。
   - 新增受 `android.permission.DUMP` 保护的 Root / ADB 广播接收器，支持 `com.searchevo.miuix.ACTION_TOAST` 与 `com.searchevo.miuix.ACTION_OPEN_CUSTOM_TAB`（支持 `url` / `uri` / `-d` 及可选 `pkg` 指定浏览器）。
+- **快搜搜索引擎快捷搜索**：输入框为空时点击搜索引擎图标，会直接使用最新剪贴板内容搜索；剪贴板为空时提示。
+- **Shizuku 权限回退**：Root 不可用时，冻结/解冻、小窗前台切换、前台包名检测和 Shell 捷径可回退到已授权的 Shizuku UserService。
 - **扇形轮盘悬停二级子菜单**：
   - 任意轮盘一级槽位可配置最多 8 个二级子项（支持应用、捷径、搜索引擎与内置操作、自定义图标与拖拽排序）。
   - 滑动悬停在带有子项的母项上达到设定时长（默认 600 ms，可在「设置 → 边缘手势与扇形轮盘」调整为 300–1200 ms）后触觉反馈展开二级子菜单，并对背景与其他一级图标应用选择性模糊。

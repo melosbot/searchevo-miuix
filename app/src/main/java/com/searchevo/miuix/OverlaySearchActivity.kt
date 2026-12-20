@@ -189,6 +189,7 @@ class OverlaySearchActivity : ComponentActivity() {
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         } else {
             clipboardTrampolineTemplate.value = null
+            clipboardDispatched.set(false)
             backdropBitmapState.value = HyperGlassHelper.consumePendingOverlayScreenshot()
             window.setSoftInputMode(
                 WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
@@ -320,7 +321,7 @@ class OverlaySearchActivity : ComponentActivity() {
                             if (wasFrozen) {
                                 Toast.makeText(
                                     this,
-                                    if (launched) "已通过 Root 解冻并启动" else "解冻失败：请授予 Root 权限",
+                                    if (launched) "已解冻并启动" else "解冻失败：请授权 Root 或 Shizuku",
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
@@ -379,7 +380,15 @@ class OverlaySearchActivity : ComponentActivity() {
                     onLaunchCopyDirect = { match -> finishOnOpen(viewModel.launchCopyDirect(match), "无法打开「${match.appName}」") },
                     onSearchEngine = { engine, query ->
                         lifecycleScope.launch {
-                            finishOnOpen(viewModel.repository.searchWithEngine(engine, query), "无法打开「${engine.name}」")
+                            val effectiveQuery = query.trim().ifEmpty { viewModel.repository.readClipboardText() }
+                            if (effectiveQuery.isBlank()) {
+                                Toast.makeText(this@OverlaySearchActivity, "剪贴板为空", Toast.LENGTH_SHORT).show()
+                            } else {
+                                finishOnOpen(
+                                    viewModel.repository.searchWithEngine(engine, effectiveQuery),
+                                    "无法打开「${engine.name}」",
+                                )
+                            }
                         }
                     },
                     onOpenSystemSetting = { finishOnOpen(viewModel.openSystemSetting(it), "此设备不支持此设置入口") },
@@ -1241,7 +1250,7 @@ private fun OverlayQuickSearchPanel(
                                                 val onEngineClick = {
                                                     val input = queryField.text.toString()
                                                     val query = EngineTags.resolve(input, engines)?.second ?: input.trim()
-                                                    if (query.isNotEmpty()) onSearchEngine(engine, query)
+                                                    onSearchEngine(engine, query)
                                                 }
                                                 if (showText) {
                                                     Row(

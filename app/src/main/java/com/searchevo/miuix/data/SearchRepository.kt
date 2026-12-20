@@ -83,7 +83,7 @@ internal fun String.isCommandShortcut(): Boolean = trimStart().let {
 class SearchRepository(
     private val context: Context,
     private val settingsStore: SettingsStore,
-    private val rootShellExecutor: RootShellExecutor = DefaultRootShellExecutor(),
+    private val rootShellExecutor: RootShellExecutor = FallbackRootShellExecutor(context),
 ) {
     private val iconCache = ConcurrentHashMap<String, Bitmap>()
     private val installedPkgCache = ConcurrentHashMap<String, Boolean>()
@@ -548,18 +548,10 @@ class SearchRepository(
 
     suspend fun unfreezeAppWithRoot(packageName: String): Boolean = withContext(Dispatchers.IO) {
         if (!safePkgRegex.matches(packageName)) return@withContext false
-        runCatching {
-            val cmd = "pm enable --user 0 '$packageName' ; pm unsuspend --user 0 '$packageName' ; pm unhide --user 0 '$packageName'"
-            val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
-            val finished = proc.waitFor(6, TimeUnit.SECONDS)
-            if (!finished) {
-                proc.destroyForcibly()
-                return@runCatching false
-            }
-            frozenPkgCache.remove(packageName)
-            // Verify enabled state or exit code
-            !isAppFrozen(packageName) || proc.exitValue() == 0
-        }.getOrDefault(false)
+        val cmd = "pm enable --user 0 '$packageName' ; pm unsuspend --user 0 '$packageName' ; pm unhide --user 0 '$packageName'"
+        val result = rootShellExecutor.execute(cmd, timeoutMs = 6_000L)
+        frozenPkgCache.remove(packageName)
+        !isAppFrozen(packageName) || (result.status == RootShellStatus.SUCCESS && result.exitCode == 0)
     }
 
     fun freezableAppLabel(packageName: String): String? {
@@ -575,17 +567,10 @@ class SearchRepository(
 
     suspend fun freezeAppWithRoot(packageName: String): Boolean = withContext(Dispatchers.IO) {
         if (freezableAppLabel(packageName) == null) return@withContext false
-        runCatching {
-            val cmd = "pm disable-user --user 0 '$packageName'"
-            val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
-            val finished = proc.waitFor(6, TimeUnit.SECONDS)
-            if (!finished) {
-                proc.destroyForcibly()
-                return@runCatching false
-            }
-            frozenPkgCache.remove(packageName)
-            proc.exitValue() == 0 || isAppFrozen(packageName)
-        }.getOrDefault(false)
+        val cmd = "pm disable-user --user 0 '$packageName'"
+        val result = rootShellExecutor.execute(cmd, timeoutMs = 6_000L)
+        frozenPkgCache.remove(packageName)
+        result.status == RootShellStatus.SUCCESS || isAppFrozen(packageName)
     }
 
     suspend fun launchApp(packageName: String): Boolean {
@@ -627,23 +612,14 @@ class SearchRepository(
     }
 
     /**
-     * Detects the current foreground app package via Root `dumpsys` when Accessibility is unavailable
-     * or transiently missed right after the floating wheel closes.
+     * Detects the current foreground app package via privileged `dumpsys` when Accessibility is
+     * unavailable or transiently missed right after the floating wheel closes.
      */
     suspend fun detectForegroundPackageWithRoot(): String? = withContext(Dispatchers.IO) {
         val excluded = homeLauncherPackages() + setOf(context.packageName, "com.android.systemui")
         val cmd = "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity:' | head -n 5; " +
             "dumpsys window | grep -E 'mCurrentFocus=|mFocusedApp=' | head -n 5"
-        val output = runCatching {
-            val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
-            val text = proc.inputStream.bufferedReader().use { it.readText() }
-            val finished = proc.waitFor(3, TimeUnit.SECONDS)
-            if (!finished) {
-                proc.destroyForcibly()
-                return@runCatching ""
-            }
-            text
-        }.getOrDefault("")
+        val output = rootShellExecutor.execute(cmd, timeoutMs = 3_000L).output
         parseForegroundPackageFromDumpsys(output, excluded)
     }
 
@@ -670,8 +646,8 @@ class SearchRepository(
             safePkgRegex.matches(comp.packageName) &&
             Regex("""^[a-zA-Z0-9._$]+$""").matches(cls)
 
-        // 1. Prefer Root `am start --windowingMode 5` because Android 12+ blocks ActivityOptions
-        //    reflection for third-party apps (silently launching fullscreen instead of freeform).
+        // 1. Prefer a privileged `am start --windowingMode 5` because Android 12+ blocks
+        //    ActivityOptions reflection for third-party apps (silently launching fullscreen).
         //    When converting the currently foreground fullscreen app, briefly return to Home first
         //    so HyperOS / Android moves the existing task into a floating freeform window.
         if (hasSafeComponent) {
@@ -689,7 +665,7 @@ class SearchRepository(
             }
         }
 
-        // 2. Non-Root fallback: only claim success if hidden setLaunchWindowingMode actually worked.
+        // 2. Ordinary-app fallback: only claim success if hidden setLaunchWindowingMode actually worked.
         val dm = context.resources.displayMetrics
         val w = (dm.widthPixels * 0.74f).toInt().coerceAtLeast(320)
         val h = (dm.heightPixels * 0.62f).toInt().coerceAtLeast(420)
