@@ -16,8 +16,8 @@ android {
         applicationId = "com.searchevo.miuix"
         minSdk = 26
         targetSdk = 37
-        versionCode = 50001
-        versionName = "5.0.1-miuix"
+        versionCode = 50200
+        versionName = "5.2.0-miuix"
 
         ndk {
             abiFilters += "arm64-v8a"

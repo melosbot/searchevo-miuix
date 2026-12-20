@@ -2,7 +2,7 @@
 
 本文件记录 SearchEVO MIUIX 的主要功能变更与修复。
 
-## [Unreleased]
+## [5.2.0-miuix]
 
 ### 新增
 
