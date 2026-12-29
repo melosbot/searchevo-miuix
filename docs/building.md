@@ -25,7 +25,7 @@ sdkmanager "platforms;android-37.2" "build-tools;36.0.0" "platform-tools"
 ./gradlew :copyevo:assembleTinyDebug
 ./gradlew :copyevo:assembleFullDebug
 
-./gradlew :app:testTinyDebugUnitTest :copyevo:testTinyDebugUnitTest
+./gradlew :ppocr-sdk:testDebugUnitTest :app:testTinyDebugUnitTest :copyevo:testTinyDebugUnitTest
 ```
 
 主应用的 Debug ID 是 `com.searchevo.miuix.debug`，可以与正式版并存。CopyEVO 的 Debug 和 Release 均使用 `com.jwg.copyevo`，不同证书的版本不能直接互相覆盖。需要本机识字时，主应用的 Tiny 和 Full 已内置 OCR，无须另外安装插件。

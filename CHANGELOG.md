@@ -2,6 +2,24 @@
 
 本文件记录 SearchEVO MIUIX 的主要功能变更与修复。
 
+## [未发布]
+
+### 性能与架构
+
+- **依赖瘦身与进程 IPC 统一**：移除 `androidx.appcompat` 依赖改用原生系统/透明主题，将 `app` 与 `copyevo` 重复的 `:ocr` 跨进程通信合并至 `:ppocr-sdk`；精简 `ppocr-sdk` 推理与后处理拷贝并开启 `localeFilters` 与资源压缩（`tiny` Release 净瘦身约 800 KiB，`noModel` 本体约 4.4 MiB）。
+- **存储分区与冷启动提速**：`SettingsStore` 拆分为 `config` / `shortcuts` / `usage` 三键分区落盘并兼容旧版 `user_settings_v1` 数据；冷启动延后并按 24 小时节流自动捷径扫描；无障碍截屏支持硬件位图零拷贝直传；搜索长分组列表虚拟化并自动清理孤立自定义图标。
+- **备份与隐私边界加固**：关闭主应用与插件的 Android 自动备份（`android:allowBackup="false"`），为 `.evoBak` 导入补充 ZIP 炸弹与 4 MB JSON 上限校验，收紧聚合收款二维码域名判定。
+
+### 动效与界面
+
+- **120Hz 物理弹簧与零分配渲染**：扇形轮盘全面升级自停止 VSync 物理弹簧、预分配着色器与 API 31+ 双 `RenderNode` 二级模糊交叉淡化，角落模糊更新量化为 6 档降低系统 IPC 频率；悬浮快搜、OCR 框选与磁吸悬浮球、扫码取景框、拖拽排序与设置页联动展开统一至 Miuix `folmeSpring`。
+- **Miuix `0.9.5-rc07` 对齐**：底部 Tab 切页升级 `springAnimateToPage` + 独立选中态同步并隔离外层焦点回拉；统一根 `Scaffold` 承载 `SnackbarHost`、卡片接缝防裂纹过绘与单实例列表菜单弹层，同步更新 `copyevo` 设置页布局。
+
+### 修复与工程
+
+- **捷径与 OCR 体验修复**：捷径管理页与轮盘选择器隐藏已卸载应用的捷径（保留存储数据）；录屏 OCR 等待系统共享授权弹窗完全退出后再采帧；相册图片 OCR 自动修正 JPEG / HEIF / WebP EXIF 旋转方向。
+- **CI 与文档**：新增推送 `main` 自动构建签名预览包的 Nightly workflow，重写 `README.md` 并对齐全量设置路径与隐私说明。
+
 ## [5.2.1-miuix]
 
 ### 新增
