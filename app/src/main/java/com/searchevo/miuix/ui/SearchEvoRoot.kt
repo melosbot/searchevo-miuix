@@ -714,7 +714,11 @@ fun SearchEvoRoot(
                 settings.sortedEngines()
             },
             allApps = searchState.allAppsIncludingHidden,
-            shortcuts = settings.shortcuts,
+            shortcuts = remember(settings.shortcuts, searchState.allAppsIncludingHidden) {
+                settings.shortcuts.filter { sc ->
+                    sc.isShellShortcut || viewModel.repository.isPackageInstalledOrFrozen(sc.packageName)
+                }
+            },
             onDismiss = { closePanel(RootPanel.Wheel) },
             onDismissFinished = { finishExit(RootPanel.Wheel) },
             onAddSlot = viewModel::addWheelSlot,

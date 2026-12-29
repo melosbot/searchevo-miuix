@@ -150,8 +150,12 @@ fun ShortcutsScreen(
         settings.shortcuts,
         settings.pinnedShortcutIds,
         settings.shortcutUsageCounts,
+        apps,
     ) {
-        sortShortcutsByPriority(settings.shortcuts, settings.pinnedShortcutIds, settings.shortcutUsageCounts)
+        val visible = settings.shortcuts.filter { sc ->
+            sc.isShellShortcut || repo.isPackageInstalledOrFrozen(sc.packageName)
+        }
+        sortShortcutsByPriority(visible, settings.pinnedShortcutIds, settings.shortcutUsageCounts)
     }
     val pinnedShortcutSet = remember(settings.pinnedShortcutIds) { settings.pinnedShortcutIds.toSet() }
     val pinnedShortcuts = remember(availableShortcuts, pinnedShortcutSet) {

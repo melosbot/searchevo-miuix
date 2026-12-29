@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import com.searchevo.miuix.data.AppShortcutItem
 import com.searchevo.miuix.data.OcrCaptureMode
+import com.searchevo.miuix.data.ShortcutType
 import com.searchevo.miuix.data.SuggestionSourceOption
 import com.searchevo.miuix.data.UserSettings
 import com.searchevo.miuix.ui.components.DualFieldCredentialDialog
@@ -73,14 +74,25 @@ class EditorFlowTest {
     @Test
     @Config(qualifiers = "w360dp-h1190dp-xhdpi")
     fun `shortcuts fold by package while pins singletons and matches stay directly accessible`() {
-        val store = SearchEvoApp.instance.settingsStore
+        val app = SearchEvoApp.instance
+        val pm = shadowOf(app.packageManager)
+        listOf("example.wallet", "example.other").forEach { pkg ->
+            pm.installPackage(android.content.pm.PackageInfo().apply {
+                packageName = pkg
+                applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = pkg }
+            })
+        }
+        app.searchRepository.invalidatePackageCache()
+        val store = app.settingsStore
         val shortcuts = listOf(
             AppShortcutItem("pin", "付款码", "钱包", "example.wallet"),
             AppShortcutItem("transit", "乘车码", "钱包", "example.wallet"),
             AppShortcutItem("single", "另一应用的捷径", "钱包", "example.other"),
+            AppShortcutItem("gone", "已卸载应用捷径", "旧应用", "example.removed"),
             AppShortcutItem("scan", "扫一扫", "工具", "example.wallet"),
             AppShortcutItem("web1", "个人网站", uri = "https://example.org"),
             AppShortcutItem("web2", "常用网页", uri = "https://example.com"),
+            AppShortcutItem("shell1", "本地脚本", type = ShortcutType.SHELL, shellCommand = "echo hi"),
         )
         runBlocking { store.replaceSettings(UserSettings(shortcuts = shortcuts, pinnedShortcutIds = listOf("pin"))) }
         withSearchActivity(MainActivity::class.java) {
@@ -98,7 +110,19 @@ class EditorFlowTest {
             }
             val collapsed = group("展开捷径")
             assertTrue(collapsed.config[SemanticsProperties.Text].any { it.text == "2 项" })
-            listOf("付款码", "另一应用的捷径", "个人网站", "常用网页").forEach(::checkDirect)
+            listOf("付款码", "另一应用的捷径", "个人网站", "常用网页", "本地脚本").forEach(::checkDirect)
+            // Uninstalled app shortcuts stay hidden in UI while preserved in storage.
+            assertTrue(store.currentSnapshot()!!.shortcuts.any { it.id == "gone" })
+            search("已卸载")
+            shadowOf(Looper.getMainLooper()).idleFor(200, TimeUnit.MILLISECONDS)
+            assertFalse(
+                awaitSearchNode("shortcuts root") { true }.let { root ->
+                    fun hasGone(node: androidx.compose.ui.semantics.SemanticsNode): Boolean =
+                        node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "已卸载应用捷径" } ||
+                            node.children.any(::hasGone)
+                    hasGone(root)
+                },
+            )
             search("乘车")
             checkDirect("乘车码")
             search("")
