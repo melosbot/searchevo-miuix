@@ -329,8 +329,8 @@ object LauncherShortcutsScanner {
     private fun decodeBlockToXml(rawBody: String, b64Marker: String, rawMarker: String): String? {
         val b64Idx = rawBody.indexOf(b64Marker)
         if (b64Idx >= 0) {
-            val b64Payload = rawBody.substring(b64Idx + b64Marker.length).replace(Regex("\\s+"), "")
-            if (b64Payload.isEmpty()) return null
+            val b64Payload = rawBody.substring(b64Idx + b64Marker.length)
+            if (b64Payload.isBlank()) return null
             val bytes = runCatching { Base64.getMimeDecoder().decode(b64Payload) }.getOrNull() ?: return null
             val decoded = AbxXmlDecoder.decodeToXmlOrNull(bytes)?.trim().orEmpty()
             val xmlStart = decoded.indexOf('<')

@@ -15,33 +15,59 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.io.File
 import java.util.UUID
 
 private val Context.evoDataStore: DataStore<Preferences> by preferencesDataStore(name = "searchevo_miuix_prefs")
+
+@Serializable
+private data class ShortcutsPartition(
+    val shortcuts: List<AppShortcutItem> = emptyList(),
+    val deletedShortcutIds: Set<String> = emptySet(),
+)
+
+@Serializable
+private data class UsagePartition(
+    val usageCounts: Map<String, Int> = emptyMap(),
+    val engineUsageCounts: Map<String, Int> = emptyMap(),
+    val contactUsageCounts: Map<Long, Int> = emptyMap(),
+    val shortcutUsageCounts: Map<String, Int> = emptyMap(),
+    val searchHistory: List<String> = emptyList(),
+)
 
 class SettingsStore(private val context: Context) {
 
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
-        encodeDefaults = true
+        encodeDefaults = false
     }
 
-    private val settingsKey = stringPreferencesKey("user_settings_v1")
+    private val legacySettingsKey = stringPreferencesKey("user_settings_v1")
+    private val configKey = stringPreferencesKey("user_config_v2")
+    private val shortcutsKey = stringPreferencesKey("user_shortcuts_v2")
+    private val usageKey = stringPreferencesKey("user_usage_v2")
 
-    // Root capture is opt-in on this install only. Neither settings JSON nor Android's
-    // backup/transfer of the DataStore should carry that choice onto a new device.
+    // Root capture is opt-in on this install only. Neither settings JSON nor backups carry it.
     private val rootScreenshotOptIn by lazy { context.noBackupFilesDir.resolve("root-ocr-enabled") }
 
     private val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateLock = Any()
 
+    private data class RawKeyFingerprint(
+        val legacy: String?,
+        val config: String?,
+        val shortcuts: String?,
+        val usage: String?,
+    )
+
     @Volatile
     private var commitSeq: Long = 0L
 
     @Volatile
-    private var lastRawJson: String? = null
+    private var lastFingerprint: RawKeyFingerprint? = null
 
     @Volatile
     private var cachedNormalized: UserSettings? = null
@@ -69,35 +95,74 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    private fun fingerprintOf(prefs: Preferences): RawKeyFingerprint = RawKeyFingerprint(
+        legacy = prefs[legacySettingsKey],
+        config = prefs[configKey],
+        shortcuts = prefs[shortcutsKey],
+        usage = prefs[usageKey],
+    )
+
     private suspend fun decodePrefs(prefs: Preferences): UserSettings {
-        val raw = prefs[settingsKey]
-        if (raw.isNullOrBlank()) {
-            return synchronized(stateLock) {
-                if (lastRawJson == "" && cachedNormalized != null) {
-                    cachedNormalized!!
-                } else {
-                    normalize(UserSettings(shortcuts = presetShortcuts)).also {
-                        lastRawJson = ""
-                        cachedNormalized = it
-                    }
-                }
-            }
-        }
+        val fp = fingerprintOf(prefs)
         synchronized(stateLock) {
-            if (raw == lastRawJson && cachedNormalized != null) {
+            if (fp == lastFingerprint && cachedNormalized != null) {
                 return cachedNormalized!!
             }
         }
+
+        val hasPartitioned = fp.config != null || fp.shortcuts != null || fp.usage != null
         val decoded = withContext(Dispatchers.IO) {
-            val parsed = runCatching { json.decodeFromString<UserSettings>(raw) }
-                .getOrElse { return@withContext normalize(UserSettings(shortcuts = presetShortcuts)) }
-            normalize(parsed.copy(ocrConfig = parsed.ocrConfig.copy(rootScreenshot = rootScreenshotOptIn.isFile)))
+            val rootOptIn = rootScreenshotOptIn.isFile
+            if (!hasPartitioned && fp.legacy.isNullOrBlank()) {
+                val base = UserSettings(shortcuts = presetShortcuts)
+                return@withContext normalize(base.copy(ocrConfig = base.ocrConfig.copy(rootScreenshot = rootOptIn)))
+            }
+            val parsed = if (hasPartitioned) {
+                val config = fp.config?.let { raw ->
+                    runCatching { json.decodeFromString<UserSettings>(raw) }.getOrNull()
+                } ?: UserSettings()
+                val scPart = fp.shortcuts?.let { raw ->
+                    runCatching { json.decodeFromString<ShortcutsPartition>(raw) }.getOrNull()
+                } ?: ShortcutsPartition(shortcuts = presetShortcuts)
+                val usagePart = fp.usage?.let { raw ->
+                    runCatching { json.decodeFromString<UsagePartition>(raw) }.getOrNull()
+                } ?: UsagePartition()
+                config.copy(
+                    shortcuts = scPart.shortcuts,
+                    deletedShortcutIds = scPart.deletedShortcutIds,
+                    usageCounts = usagePart.usageCounts,
+                    engineUsageCounts = usagePart.engineUsageCounts,
+                    contactUsageCounts = usagePart.contactUsageCounts,
+                    shortcutUsageCounts = usagePart.shortcutUsageCounts,
+                    searchHistory = usagePart.searchHistory,
+                )
+            } else {
+                val raw = fp.legacy.orEmpty()
+                runCatching { json.decodeFromString<UserSettings>(raw) }.getOrElse {
+                    backupCorruptJson(raw)
+                    UserSettings(shortcuts = presetShortcuts)
+                }
+            }
+            normalize(parsed.copy(ocrConfig = parsed.ocrConfig.copy(rootScreenshot = rootOptIn)))
         }
+
         synchronized(stateLock) {
-            lastRawJson = raw
-            cachedNormalized = decoded
+            // Do not let a stale slow decode overwrite a newer commit cache.
+            if (lastFingerprint == null || lastFingerprint == fp || _settingsState.value == null) {
+                lastFingerprint = fp
+                cachedNormalized = decoded
+            }
         }
         return decoded
+    }
+
+    private fun backupCorruptJson(raw: String) {
+        if (raw.isBlank()) return
+        runCatching {
+            val target = File(context.noBackupFilesDir, "corrupt_settings_backup.json")
+            target.parentFile?.mkdirs()
+            target.writeText(raw.take(512 * 1024), Charsets.UTF_8)
+        }
     }
 
     val settingsFlow: Flow<UserSettings> = _settingsState.filterNotNull()
@@ -126,7 +191,6 @@ class SettingsStore(private val context: Context) {
         val normalizedOcr = if (!BuildConfig.HAS_EMBEDDED_PADDLE_OCR &&
             sanitizedOcr.engine == OcrEngineOption.PADDLE_OFFLINE
         ) {
-            // Never opt into uploading screenshots just because the local model is unavailable.
             sanitizedOcr.copy(engine = OcrEngineOption.COPY_EVO_PLUGIN)
         } else {
             sanitizedOcr
@@ -172,9 +236,71 @@ class SettingsStore(private val context: Context) {
         }
     }
 
+    private fun encodeConfigOnly(settings: UserSettings): String = json.encodeToString(
+        UserSettings.serializer(),
+        settings.copy(
+            shortcuts = emptyList(),
+            deletedShortcutIds = emptySet(),
+            usageCounts = emptyMap(),
+            engineUsageCounts = emptyMap(),
+            contactUsageCounts = emptyMap(),
+            shortcutUsageCounts = emptyMap(),
+            searchHistory = emptyList(),
+        ),
+    )
+
+    private fun encodeShortcutsOnly(settings: UserSettings): String = json.encodeToString(
+        ShortcutsPartition.serializer(),
+        ShortcutsPartition(
+            shortcuts = settings.shortcuts,
+            deletedShortcutIds = settings.deletedShortcutIds,
+        ),
+    )
+
+    private fun encodeUsageOnly(settings: UserSettings): String = json.encodeToString(
+        UsagePartition.serializer(),
+        UsagePartition(
+            usageCounts = settings.usageCounts,
+            engineUsageCounts = settings.engineUsageCounts,
+            contactUsageCounts = settings.contactUsageCounts,
+            shortcutUsageCounts = settings.shortcutUsageCounts,
+            searchHistory = settings.searchHistory,
+        ),
+    )
+
+    private fun commitPartitioned(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        current: UserSettings,
+        persisted: UserSettings,
+        writeConfig: Boolean,
+        writeShortcuts: Boolean,
+        writeUsage: Boolean,
+    ) {
+        val migrating = prefs[configKey] == null || prefs[shortcutsKey] == null || prefs[usageKey] == null
+        if (migrating || writeConfig) {
+            prefs[configKey] = encodeConfigOnly(persisted)
+        }
+        if (migrating || writeShortcuts) {
+            prefs[shortcutsKey] = encodeShortcutsOnly(persisted)
+        }
+        if (migrating || writeUsage) {
+            prefs[usageKey] = encodeUsageOnly(persisted)
+        }
+        if (prefs[legacySettingsKey] != null) {
+            prefs.remove(legacySettingsKey)
+        }
+        // Update cache fingerprint inside the edit lock BEFORE DataStore pushes to data.collect,
+        // eliminating redundant full JSON deserialization after every write.
+        val fp = fingerprintOf(prefs)
+        synchronized(stateLock) {
+            commitSeq++
+            lastFingerprint = fp
+            cachedNormalized = persisted
+            _settingsState.value = persisted
+        }
+    }
+
     suspend fun update(transform: (UserSettings) -> UserSettings) {
-        var committed: UserSettings? = null
-        var committedRaw: String? = null
         context.evoDataStore.edit { prefs ->
             val current = decodePrefs(prefs)
             val updated = normalize(transform(current))
@@ -193,21 +319,51 @@ class SettingsStore(private val context: Context) {
             } else {
                 updated
             }
-            committed = persisted
-            if (persisted != current || prefs[settingsKey].isNullOrBlank()) {
-                val encoded = json.encodeToString(UserSettings.serializer(), persisted)
-                prefs[settingsKey] = encoded
-                committedRaw = encoded
+            val needsMigrate = prefs[configKey] == null
+            if (persisted != current || needsMigrate) {
+                val shortcutsChanged = persisted.shortcuts != current.shortcuts ||
+                    persisted.deletedShortcutIds != current.deletedShortcutIds
+                val usageChanged = persisted.usageCounts != current.usageCounts ||
+                    persisted.engineUsageCounts != current.engineUsageCounts ||
+                    persisted.contactUsageCounts != current.contactUsageCounts ||
+                    persisted.shortcutUsageCounts != current.shortcutUsageCounts ||
+                    persisted.searchHistory != current.searchHistory
+                val configChanged = persisted.copy(
+                    shortcuts = current.shortcuts,
+                    deletedShortcutIds = current.deletedShortcutIds,
+                    usageCounts = current.usageCounts,
+                    engineUsageCounts = current.engineUsageCounts,
+                    contactUsageCounts = current.contactUsageCounts,
+                    shortcutUsageCounts = current.shortcutUsageCounts,
+                    searchHistory = current.searchHistory,
+                ) != current
+                commitPartitioned(
+                    prefs = prefs,
+                    current = current,
+                    persisted = persisted,
+                    writeConfig = configChanged,
+                    writeShortcuts = shortcutsChanged,
+                    writeUsage = usageChanged,
+                )
             }
         }
-        committed?.let { updated ->
-            synchronized(stateLock) {
-                commitSeq++
-                if (committedRaw != null) {
-                    lastRawJson = committedRaw
-                }
-                cachedNormalized = updated
-                _settingsState.value = updated
+    }
+
+    /** Fast path for high-frequency counters & search history: never re-serializes config or shortcuts. */
+    private suspend fun updateUsageOnly(transform: (UserSettings) -> UserSettings) {
+        context.evoDataStore.edit { prefs ->
+            val current = decodePrefs(prefs)
+            val persisted = transform(current)
+            val needsMigrate = prefs[usageKey] == null
+            if (persisted != current || needsMigrate) {
+                commitPartitioned(
+                    prefs = prefs,
+                    current = current,
+                    persisted = persisted,
+                    writeConfig = false,
+                    writeShortcuts = false,
+                    writeUsage = true,
+                )
             }
         }
     }
@@ -235,25 +391,6 @@ class SettingsStore(private val context: Context) {
     suspend fun removeWheelSlot(id: String) = update { current ->
         val next = current.wheelSlots.filterNot { it.id == id }
         current.copy(wheelSlots = next.ifEmpty { DefaultPresets.defaultWheelSlots })
-    }
-
-    suspend fun moveWheelSlot(id: String, moveUp: Boolean) = update { current ->
-        val list = current.wheelSlots.toMutableList()
-        val idx = list.indexOfFirst { it.id == id }
-        if (idx == -1) return@update current
-        val target = if (moveUp) idx - 1 else idx + 1
-        if (target !in list.indices) return@update current
-        val item = list.removeAt(idx)
-        list.add(target, item)
-        current.copy(wheelSlots = list)
-    }
-
-    suspend fun reorderWheelSlots(fromIndex: Int, toIndex: Int) = update { current ->
-        val list = current.wheelSlots.toMutableList()
-        if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return@update current
-        val item = list.removeAt(fromIndex)
-        list.add(toIndex, item)
-        current.copy(wheelSlots = list)
     }
 
     suspend fun resetDefaultWheelSlots() = update {
@@ -297,19 +434,6 @@ class SettingsStore(private val context: Context) {
         )
     }
 
-    suspend fun reorderWheelChildren(parentId: String, fromIndex: Int, toIndex: Int) = update { current ->
-        current.copy(
-            wheelSlots = current.wheelSlots.map { parent ->
-                if (parent.id != parentId) return@map parent
-                val list = parent.children.toMutableList()
-                if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return@map parent
-                val item = list.removeAt(fromIndex)
-                list.add(toIndex, item)
-                parent.copy(children = list)
-            }
-        )
-    }
-
     suspend fun setWheelChildrenOrder(parentId: String, order: List<WheelSlotItem>) = update { current ->
         current.copy(
             wheelSlots = current.wheelSlots.map { parent ->
@@ -348,26 +472,49 @@ class SettingsStore(private val context: Context) {
     suspend fun setWheelDisplayMode(mode: ItemDisplayMode) = update { it.copy(wheelDisplayMode = mode) }
     suspend fun setSuggestionSource(source: SuggestionSourceOption) = update { it.copy(suggestionSource = source) }
 
-    suspend fun recordAppLaunch(packageName: String) = update { current ->
+    suspend fun recordAppLaunch(packageName: String) = updateUsageOnly { current ->
         val nextCount = (current.usageCounts[packageName] ?: 0) + 1
         current.copy(usageCounts = current.usageCounts + (packageName to nextCount))
     }
 
-    suspend fun recordContactUse(contactId: Long) = update { current ->
+    suspend fun recordContactUse(contactId: Long) = updateUsageOnly { current ->
         val nextCount = (current.contactUsageCounts[contactId] ?: 0) + 1
         current.copy(contactUsageCounts = current.contactUsageCounts + (contactId to nextCount))
     }
 
-    suspend fun recordShortcutUse(shortcutId: String) = update { current ->
+    suspend fun recordShortcutUse(shortcutId: String) = updateUsageOnly { current ->
         val nextCount = (current.shortcutUsageCounts[shortcutId] ?: 0) + 1
         current.copy(shortcutUsageCounts = current.shortcutUsageCounts + (shortcutId to nextCount))
     }
 
     suspend fun recordEngineUse(engineId: String) {
         if (engineId.isBlank()) return
-        update { current ->
+        updateUsageOnly { current ->
             val nextCount = (current.engineUsageCounts[engineId] ?: 0) + 1
             current.copy(engineUsageCounts = current.engineUsageCounts + (engineId to nextCount))
+        }
+    }
+
+    suspend fun recordSearchAndEngineUse(query: String, engineId: String?) {
+        val trimmed = query.trim()
+        val validEngineId = engineId?.takeIf { it.isNotBlank() && it != "pie_clip" }
+        if (trimmed.isEmpty() && validEngineId == null) return
+        updateUsageOnly { current ->
+            val nextHistory = if (trimmed.isNotEmpty()) {
+                (listOf(trimmed) + current.searchHistory.filterNot { it == trimmed }).take(16)
+            } else {
+                current.searchHistory
+            }
+            val nextEngineCounts = if (validEngineId != null) {
+                val nextCount = (current.engineUsageCounts[validEngineId] ?: 0) + 1
+                current.engineUsageCounts + (validEngineId to nextCount)
+            } else {
+                current.engineUsageCounts
+            }
+            current.copy(
+                searchHistory = nextHistory,
+                engineUsageCounts = nextEngineCounts,
+            )
         }
     }
 
@@ -418,17 +565,6 @@ class SettingsStore(private val context: Context) {
         }
     }
 
-    suspend fun movePinnedApp(packageName: String, moveUp: Boolean) = update { current ->
-        val list = current.pinnedAppOrder.toMutableList()
-        val idx = list.indexOf(packageName)
-        if (idx == -1) return@update current
-        val target = if (moveUp) idx - 1 else idx + 1
-        if (target !in list.indices) return@update current
-        val item = list.removeAt(idx)
-        list.add(target, item)
-        current.copy(pinnedAppOrder = list, pinnedPackages = list.toSet())
-    }
-
     suspend fun setPinnedAppOrder(order: List<String>) = update { current ->
         val distinct = order.distinct()
         current.copy(pinnedAppOrder = distinct, pinnedPackages = distinct.toSet())
@@ -455,17 +591,6 @@ class SettingsStore(private val context: Context) {
         )
     }
 
-    suspend fun moveSection(type: SearchSectionType, moveUp: Boolean) = update { current ->
-        val list = current.sectionOrder.toMutableList()
-        val idx = list.indexOf(type)
-        if (idx == -1) return@update current
-        val target = if (moveUp) idx - 1 else idx + 1
-        if (target !in list.indices) return@update current
-        val item = list.removeAt(idx)
-        list.add(target, item)
-        current.copy(sectionOrder = list)
-    }
-
     suspend fun setSectionOrder(order: List<SearchSectionType>) = update { current ->
         val full = (order + SearchSectionType.entries).distinct()
         current.copy(sectionOrder = full)
@@ -484,28 +609,6 @@ class SettingsStore(private val context: Context) {
         if (order.isEmpty()) current else current.copy(wheelSlots = order)
     }
 
-    suspend fun setShortcutsOrderByIds(orderedVisibleIds: List<String>) = update { current ->
-        if (orderedVisibleIds.isEmpty()) return@update current
-        val byId = current.shortcuts.associateBy { it.id }
-        val visibleSet = orderedVisibleIds.toSet()
-        val reorderedQueue = ArrayDeque(orderedVisibleIds.mapNotNull { byId[it] })
-        val merged = current.shortcuts.map { sc ->
-            if (sc.id in visibleSet && reorderedQueue.isNotEmpty()) reorderedQueue.removeFirst() else sc
-        }
-        val pinnedSet = current.pinnedShortcutIds.toSet()
-        val reorderedPinned = orderedVisibleIds.filter { it in pinnedSet }
-        val nextPinned = if (reorderedPinned.isEmpty()) {
-            current.pinnedShortcutIds
-        } else {
-            val rq = ArrayDeque(reorderedPinned)
-            val reorderedSet = reorderedPinned.toSet()
-            current.pinnedShortcutIds.map { id ->
-                if (id in reorderedSet && rq.isNotEmpty()) rq.removeFirst() else id
-            }
-        }
-        current.copy(shortcuts = merged, pinnedShortcutIds = nextPinned)
-    }
-
     suspend fun setAppGridColumns(columns: Int) = update {
         it.copy(appGridColumns = columns.coerceIn(4, 6))
     }
@@ -521,13 +624,13 @@ class SettingsStore(private val context: Context) {
     suspend fun recordSearchHistory(query: String) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
-        update { current ->
+        updateUsageOnly { current ->
             val next = (listOf(trimmed) + current.searchHistory.filterNot { it == trimmed }).take(16)
             current.copy(searchHistory = next)
         }
     }
 
-    suspend fun clearSearchHistory() = update { it.copy(searchHistory = emptyList()) }
+    suspend fun clearSearchHistory() = updateUsageOnly { it.copy(searchHistory = emptyList()) }
 
     suspend fun addOrUpdateEngine(engine: SearchEngine) = update { current ->
         val id = engine.id.ifBlank { UUID.randomUUID().toString() }
@@ -550,35 +653,6 @@ class SettingsStore(private val context: Context) {
             engines = current.engines.filterNot { it.id == id },
             pinnedEngineIds = current.pinnedEngineIds.filterNot { it == id },
         )
-    }
-
-    suspend fun moveEngine(id: String, moveUp: Boolean) = update { current ->
-        val list = current.engines.toMutableList()
-        val idx = list.indexOfFirst { it.id == id }
-        if (idx == -1) return@update current
-        val target = if (moveUp) idx - 1 else idx + 1
-        if (target !in list.indices) return@update current
-        val item = list.removeAt(idx)
-        list.add(target, item)
-        current.copy(engines = list)
-    }
-
-    suspend fun reorderEngines(fromIndex: Int, toIndex: Int) = update { current ->
-        val list = current.engines.toMutableList()
-        if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return@update current
-        val item = list.removeAt(fromIndex)
-        list.add(toIndex, item)
-        current.copy(engines = list)
-    }
-
-    suspend fun reorderShortcutsById(fromId: String, toId: String) = update { current ->
-        val list = current.shortcuts.toMutableList()
-        val fromIdx = list.indexOfFirst { it.id == fromId }
-        val toIdx = list.indexOfFirst { it.id == toId }
-        if (fromIdx == -1 || toIdx == -1 || fromIdx == toIdx) return@update current
-        val item = list.removeAt(fromIdx)
-        list.add(toIdx, item)
-        current.copy(shortcuts = list)
     }
 
     suspend fun resetDefaultEngines() = update {
@@ -618,8 +692,6 @@ class SettingsStore(private val context: Context) {
     suspend fun mergeDiscoveredShortcuts(discovered: List<AppShortcutItem>): Int {
         if (discovered.isEmpty()) return 0
         var addedCount = 0
-        var committed: UserSettings? = null
-        var committedRaw: String? = null
         context.evoDataStore.edit { prefs ->
             val current = decodePrefs(prefs)
 
@@ -640,7 +712,6 @@ class SettingsStore(private val context: Context) {
                 if (item.isPublishedDynamicShortcut) {
                     if (!current.enableRootBrowserSync) continue
                     if (index != null) {
-                        // The publisher owns the destination; keep the user's label, icon and order.
                         val saved = next[index]
                         if (saved.packageName == item.packageName) next[index] = saved.copy(uri = item.uri)
                         continue
@@ -663,20 +734,14 @@ class SettingsStore(private val context: Context) {
 
             if (next != current.shortcuts) {
                 val updated = normalize(current.copy(shortcuts = next))
-                val encoded = json.encodeToString(UserSettings.serializer(), updated)
-                prefs[settingsKey] = encoded
-                committed = updated
-                committedRaw = encoded
-            }
-        }
-        committed?.let { updated ->
-            synchronized(stateLock) {
-                commitSeq++
-                if (committedRaw != null) {
-                    lastRawJson = committedRaw
-                }
-                cachedNormalized = updated
-                _settingsState.value = updated
+                commitPartitioned(
+                    prefs = prefs,
+                    current = current,
+                    persisted = updated,
+                    writeConfig = false,
+                    writeShortcuts = true,
+                    writeUsage = false,
+                )
             }
         }
         return addedCount
@@ -684,5 +749,14 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setJiebaSingleCharMode(enabled: Boolean) = update {
         it.copy(jiebaSingleCharMode = enabled)
+    }
+
+    fun collectReferencedIconPaths(settings: UserSettings): Set<String> = buildSet {
+        settings.engines.forEach { if (it.customIconPath.isNotBlank()) add(it.customIconPath) }
+        settings.shortcuts.forEach { if (it.customIconPath.isNotBlank()) add(it.customIconPath) }
+        settings.wheelSlots.forEach { slot ->
+            if (slot.customIconPath.isNotBlank()) add(slot.customIconPath)
+            slot.children.forEach { child -> if (child.customIconPath.isNotBlank()) add(child.customIconPath) }
+        }
     }
 }

@@ -1,56 +1,23 @@
 package com.searchevo.miuix.ocr
 
-import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
-import android.content.ServiceConnection
 import android.graphics.Bitmap
-import android.graphics.Rect
 import android.net.Uri
-import android.os.Build
-import android.os.Bundle
-import android.os.Handler
-import android.os.IBinder
-import android.os.Looper
-import android.os.Message
-import android.os.Messenger
-import android.os.ParcelFileDescriptor
-import android.os.SharedMemory
-import android.system.OsConstants
-import androidx.annotation.RequiresApi
+import com.paddle.ocr.ipc.OcrProcessRequest
+import com.paddle.ocr.ipc.OcrProcessSession
 import com.searchevo.miuix.BuildConfig
 import com.searchevo.miuix.data.OcrConfig
-import com.searchevo.miuix.data.OcrModeOption
 import com.searchevo.miuix.data.OcrModelProfileOption
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import java.io.File
-import java.io.FileOutputStream
-import java.nio.ByteBuffer
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipInputStream
 
 /**
  * Integrated PP-OCRv6 offline engine (ONNX Runtime + OpenCV) for tiny / full flavors.
- *
- * Uses pure CPU NEON multi-threading (NNAPI FP16 overflows dynamic DBNet/CRNN tensors on many SoCs),
- * supports external `.zip` model import to `filesDir/ocr_models/`, and releases native sessions
- * automatically after 10s of inactivity.
+ * Delegates `:ocr` process lifecycle and SharedMemory/FD IPC to [OcrProcessSession] in `:ppocr-sdk`.
  */
 object CopyEvoOcrEngine {
-
-    private const val TAG = "CopyEvoOcrEngine"
-    private const val IDLE_RELEASE_MS = 10_000L
-    private const val IPC_BIND_TIMEOUT_MS = 10_000L
-    private const val IPC_RECOGNIZE_TIMEOUT_MS = 60_000L
 
     private data class ResolvedModelPaths(
         val effectiveProfile: OcrModelProfileOption,
@@ -60,29 +27,9 @@ object CopyEvoOcrEngine {
         val fromExternalImport: Boolean,
     )
 
-    private val mutex = Mutex()
-    private val idleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val session = OcrProcessSession()
 
-    @Volatile
-    private var appContextRef: Context? = null
-
-    @Volatile
-    private var processClient: OcrProcessClient? = null
-
-    private val idleController = OcrIdleReleaseController(
-        scope = idleScope,
-        delayMs = IDLE_RELEASE_MS,
-    ) {
-        mutex.withLock {
-            closeClientLocked()
-        }
-    }
-
-    fun trimMemory() {
-        idleScope.launch {
-            releaseSessionNow()
-        }
-    }
+    fun trimMemory() = session.trimMemory()
 
     fun isLocalEnginePackaged(): Boolean = true
 
@@ -125,7 +72,7 @@ object CopyEvoOcrEngine {
     }
 
     suspend fun clearImportedModels(context: Context): Boolean = withContext(Dispatchers.IO) {
-        releaseSessionNow()
+        session.releaseNow()
         File(context.filesDir, "ocr_models").deleteRecursively()
     }
 
@@ -140,7 +87,7 @@ object CopyEvoOcrEngine {
                 if (importedNames.isEmpty()) {
                     error("压缩包中未检测到完整模型（需包含 det/inference.onnx、rec/inference.onnx、rec/inference.yml 或 lite/ 子目录）")
                 }
-                releaseSessionNow()
+                session.releaseNow()
                 "已导入 ${importedNames.joinToString(" + ")} 模型"
             } finally {
                 tmpRoot.deleteRecursively()
@@ -153,74 +100,36 @@ object CopyEvoOcrEngine {
         bitmap: Bitmap,
         config: OcrConfig,
     ): OcrRecognitionOutput {
-        val token = idleController.beginUse()
-        return withContext(Dispatchers.IO) {
-            try {
-                val appContext = context.applicationContext.also { appContextRef = it }
-                val resolved = resolveModelPaths(appContext, config.modelProfile)
-                val reply = mutex.withLock {
-                    val client = ensureClientLocked(appContext)
-                    try {
-                        client.recognize(appContext, bitmap, resolved, config.mode)
-                    } catch (t: Throwable) {
-                        closeClientLocked()
-                        throw t
-                    }
-                }
-                reply.getString(PaddleOcrProcessService.KEY_ERROR)?.let { err ->
-                    error(err)
-                }
-
-                val lefts = reply.getIntArray(PaddleOcrProcessService.KEY_LEFTS) ?: IntArray(0)
-                val tops = reply.getIntArray(PaddleOcrProcessService.KEY_TOPS) ?: IntArray(0)
-                val rights = reply.getIntArray(PaddleOcrProcessService.KEY_RIGHTS) ?: IntArray(0)
-                val bottoms = reply.getIntArray(PaddleOcrProcessService.KEY_BOTTOMS) ?: IntArray(0)
-                val confidences = reply.getFloatArray(PaddleOcrProcessService.KEY_CONFIDENCES) ?: FloatArray(0)
-                val texts = reply.getStringArrayList(PaddleOcrProcessService.KEY_TEXTS).orEmpty()
-                val totalMs = reply.getLong(PaddleOcrProcessService.KEY_TOTAL_MS, 0L)
-
-                val count = minOf(texts.size, lefts.size, tops.size, rights.size, bottoms.size)
-                val blocks = ArrayList<OcrTextBlock>(count)
-                for (i in 0 until count) {
-                    val conf = if (i < confidences.size) confidences[i] else 1.0f
-                    blocks.add(
-                        OcrTextBlock(
-                            rect = Rect(lefts[i], tops[i], rights[i], bottoms[i]),
-                            text = texts[i],
-                            confidence = conf,
-                        ),
-                    )
-                }
-                val profileTag = if (resolved.effectiveProfile == OcrModelProfileOption.LITE) "Tiny" else "Small"
-                val srcTag = if (resolved.fromExternalImport) "外置" else "内置"
-                OcrRecognitionOutput(
-                    blocks = blocks,
-                    totalMs = totalMs,
-                    backendLabel = "独立进程 :ocr · ${config.mode.numThreads}线程 · $profileTag($srcTag)",
-                )
-            } finally {
-                idleController.endUse(token)
-            }
-        }
-    }
-
-    private suspend fun releaseSessionNow() {
-        idleController.cancelAndBump()
-        mutex.withLock {
-            closeClientLocked()
-        }
-    }
-
-    private fun ensureClientLocked(appContext: Context): OcrProcessClient {
-        processClient?.takeIf { it.isAlive }?.let { return it }
-        closeClientLocked()
-        return OcrProcessClient(appContext).also { processClient = it }
-    }
-
-    private fun closeClientLocked() {
-        val current = processClient
-        processClient = null
-        current?.close()
+        val appContext = context.applicationContext
+        val resolved = resolveModelPaths(appContext, config.modelProfile)
+        val profile = resolved.effectiveProfile
+        val mode = config.mode
+        val result = session.recognize(
+            context = appContext,
+            bitmap = bitmap,
+            request = OcrProcessRequest(
+                detModelPath = resolved.detPath,
+                recModelPath = resolved.recPath,
+                recConfigPath = resolved.recConfigPath,
+                detLimitSideLen = mode.detLimitSideLen,
+                detThresh = profile.detThresh,
+                detBoxThresh = profile.detBoxThresh,
+                detUnclipRatio = profile.detUnclipRatio,
+                recMaxWidth = mode.recMaxWidth,
+                recBatchSize = mode.recBatchSize,
+                minBoxWidth = mode.minBoxWidth,
+                minBoxHeight = mode.minBoxHeight,
+                numThreads = mode.numThreads,
+            ),
+        )
+        val blocks = result.blocks.map { OcrTextBlock(it.rect, it.text, it.confidence) }
+        val profileTag = if (profile == OcrModelProfileOption.LITE) "Tiny" else "Small"
+        val srcTag = if (resolved.fromExternalImport) "外置" else "内置"
+        return OcrRecognitionOutput(
+            blocks = blocks,
+            totalMs = result.totalMs,
+            backendLabel = "独立进程 :ocr · ${mode.numThreads}线程 · $profileTag($srcTag)",
+        )
     }
 
     private fun importedDir(context: Context, profile: OcrModelProfileOption): File {
@@ -323,165 +232,6 @@ object CopyEvoOcrEngine {
         for ((rel, src) in files) {
             val dst = File(destDir, rel).apply { parentFile?.mkdirs() }
             src.copyTo(dst, overwrite = true)
-        }
-    }
-
-    private class OcrProcessClient(private val appContext: Context) {
-
-        private val nextRequestId = AtomicInteger(1)
-        private val pendingReplies = ConcurrentHashMap<Int, CompletableDeferred<Bundle>>()
-        private val connectedDeferred = CompletableDeferred<Messenger>()
-
-        @Volatile
-        private var closed = false
-
-        @Volatile
-        private var bound = false
-
-        val isAlive: Boolean
-            get() = !closed
-
-        private val replyMessenger = Messenger(
-            Handler(Looper.getMainLooper()) { msg ->
-                val deferred = pendingReplies.remove(msg.arg1)
-                deferred?.complete(Bundle(msg.data))
-                true
-            },
-        )
-
-        private val connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                if (closed || service == null) {
-                    connectedDeferred.completeExceptionally(IllegalStateException("OCR 服务连接已取消"))
-                    return
-                }
-                connectedDeferred.complete(Messenger(service))
-            }
-
-            override fun onServiceDisconnected(name: ComponentName?) {
-                failAll(IllegalStateException("OCR 进程已断开"))
-            }
-
-            override fun onBindingDied(name: ComponentName?) {
-                failAll(IllegalStateException("OCR 进程已终止"))
-            }
-        }
-
-        init {
-            val intent = Intent(appContext, PaddleOcrProcessService::class.java)
-            val ok = appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-            bound = ok
-            if (!ok) {
-                closed = true
-                connectedDeferred.completeExceptionally(IllegalStateException("无法启动 :ocr 识别进程"))
-            }
-        }
-
-        suspend fun recognize(
-            context: Context,
-            bitmap: Bitmap,
-            resolved: ResolvedModelPaths,
-            mode: OcrModeOption,
-        ): Bundle {
-            val serviceMessenger = withTimeout(IPC_BIND_TIMEOUT_MS) { connectedDeferred.await() }
-            val width = bitmap.width
-            val height = bitmap.height
-            val argbBitmap = if (bitmap.config == Bitmap.Config.ARGB_8888) {
-                bitmap
-            } else {
-                bitmap.copy(Bitmap.Config.ARGB_8888, false)
-            }
-
-            var shm: SharedMemory? = null
-            var pfd: ParcelFileDescriptor? = null
-            var tempFile: File? = null
-            val requestId = nextRequestId.getAndIncrement()
-            val replyDeferred = CompletableDeferred<Bundle>()
-            pendingReplies[requestId] = replyDeferred
-
-            try {
-                val payload = Bundle().apply {
-                    putInt(PaddleOcrProcessService.KEY_WIDTH, width)
-                    putInt(PaddleOcrProcessService.KEY_HEIGHT, height)
-                    putString(PaddleOcrProcessService.KEY_PROFILE, resolved.effectiveProfile.name)
-                    putString(PaddleOcrProcessService.KEY_MODE, mode.name)
-                    putString(PaddleOcrProcessService.KEY_DET_PATH, resolved.detPath)
-                    putString(PaddleOcrProcessService.KEY_REC_PATH, resolved.recPath)
-                    putString(PaddleOcrProcessService.KEY_REC_CONFIG_PATH, resolved.recConfigPath)
-                }
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    val created = createSharedFrame(argbBitmap)
-                    shm = created
-                    payload.putParcelable(PaddleOcrProcessService.KEY_FRAME_SHM, created)
-                } else {
-                    val (file, descriptor) = createFdFrame(context, argbBitmap)
-                    tempFile = file
-                    pfd = descriptor
-                    payload.putParcelable(PaddleOcrProcessService.KEY_FRAME_FD, descriptor)
-                }
-
-                val msg = Message.obtain(null, PaddleOcrProcessService.MSG_RECOGNIZE, requestId, 0).apply {
-                    data = payload
-                    replyTo = replyMessenger
-                }
-                serviceMessenger.send(msg)
-                return withTimeout(IPC_RECOGNIZE_TIMEOUT_MS) { replyDeferred.await() }
-            } catch (t: Throwable) {
-                pendingReplies.remove(requestId)
-                throw t
-            } finally {
-                if (argbBitmap !== bitmap && !argbBitmap.isRecycled) {
-                    argbBitmap.recycle()
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    runCatching { shm?.close() }
-                }
-                runCatching { pfd?.close() }
-                runCatching { tempFile?.delete() }
-            }
-        }
-
-        @RequiresApi(Build.VERSION_CODES.O_MR1)
-        private fun createSharedFrame(bitmap: Bitmap): SharedMemory {
-            val byteCount = bitmap.byteCount
-            val shm = SharedMemory.create("evo_ocr_frame", byteCount)
-            val buffer = shm.mapReadWrite()
-            try {
-                bitmap.copyPixelsToBuffer(buffer)
-            } finally {
-                SharedMemory.unmap(buffer)
-            }
-            shm.setProtect(OsConstants.PROT_READ)
-            return shm
-        }
-
-        private fun createFdFrame(context: Context, bitmap: Bitmap): Pair<File, ParcelFileDescriptor> {
-            val bytes = ByteArray(bitmap.byteCount)
-            bitmap.copyPixelsToBuffer(ByteBuffer.wrap(bytes))
-            val tmpFile = File.createTempFile("evo_ocr_frame_", ".bin", context.cacheDir)
-            FileOutputStream(tmpFile).use { it.write(bytes) }
-            val pfd = ParcelFileDescriptor.open(tmpFile, ParcelFileDescriptor.MODE_READ_ONLY)
-            return tmpFile to pfd
-        }
-
-        private fun failAll(error: Throwable) {
-            closed = true
-            connectedDeferred.completeExceptionally(error)
-            val iter = pendingReplies.entries.iterator()
-            while (iter.hasNext()) {
-                val entry = iter.next()
-                iter.remove()
-                entry.value.completeExceptionally(error)
-            }
-        }
-
-        fun close() {
-            failAll(IllegalStateException("OCR 会话已释放"))
-            if (bound) {
-                bound = false
-                runCatching { appContext.unbindService(connection) }
-            }
         }
     }
 }

@@ -33,13 +33,12 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,12 +50,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -73,6 +75,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -89,8 +92,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.lifecycleScope
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
@@ -104,6 +109,7 @@ import com.searchevo.miuix.data.QrCodeClassifier
 import com.searchevo.miuix.data.QrContentType
 import com.searchevo.miuix.data.UserSettings
 import com.searchevo.miuix.ui.behindModal
+import com.searchevo.miuix.ui.components.EvoBackSymbol
 import com.searchevo.miuix.ui.components.EvoIcons
 import com.searchevo.miuix.ui.components.EvoSymbolIcon
 import com.searchevo.miuix.ui.components.panelScroll
@@ -121,8 +127,8 @@ import top.yukonga.miuix.kmp.glass.GlassCard
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Album1
-import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.Flashlight
+import top.yukonga.miuix.kmp.icon.symbol.FlashlightFill
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -135,7 +141,8 @@ class QrScanActivity : ComponentActivity() {
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK))
 
         setContent {
-            val settings by SearchEvoApp.instance.settingsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = UserSettings())
+            val store = SearchEvoApp.instance.settingsStore
+            val settings by store.settingsFlow.collectAsStateWithLifecycle(initialValue = store.currentSnapshot() ?: UserSettings())
             SearchEvoTheme(themeMode = settings.themeMode, syncSystemBars = false) {
                 QrScannerScreen(
                     onOpenAlipay = { raw ->
@@ -357,8 +364,7 @@ private fun QrScannerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     GlassIconButton(onClick = onBack, fill = Color.Black, size = 48.dp, shadow = null) {
-                        EvoSymbolIcon(
-                            symbol = MiuixIcons.Symbol.Back,
+                        EvoBackSymbol(
                             contentDescription = "返回",
                             tint = Color.White,
                             size = EvoIcons.SizeGlassTopBar,
@@ -430,7 +436,9 @@ private fun QrScannerScreen(
                             }
                         }
                     } else if (scannedResult == null) {
+                        val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
                         ScannerViewfinderOverlay(
+                            animate = lifecycleState.isAtLeast(Lifecycle.State.RESUMED),
                             modifier = Modifier.sizeIn(maxWidth = 258.dp, maxHeight = 258.dp).aspectRatio(1f),
                         )
                     }
@@ -470,7 +478,7 @@ private fun QrScannerScreen(
                                 size = 48.dp,
                             ) {
                                 EvoSymbolIcon(
-                                    symbol = MiuixIcons.Symbol.Flashlight,
+                                    symbol = if (torchEnabled) MiuixIcons.Symbol.FlashlightFill else MiuixIcons.Symbol.Flashlight,
                                     contentDescription = "手电筒",
                                     tint = if (torchEnabled) Color.Black else Color.White,
                                     size = EvoIcons.SizeNav,
@@ -663,7 +671,10 @@ private fun ScannerToggle(label: String, active: Boolean, onClick: () -> Unit) {
 private fun ScannerResultPanel(result: ParsedQrResult, actions: @Composable ColumnScope.() -> Unit) {
     BoxWithConstraints(
         Modifier.fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .windowInsetsPadding(
+                WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+            )
             .padding(bottom = 12.dp),
     ) {
         // Let short windows scroll as one unit instead of squeezing the payload behind several action rows.
@@ -716,59 +727,85 @@ private fun ScannerResultPanel(result: ParsedQrResult, actions: @Composable Colu
 }
 
 @Composable
-private fun ScannerViewfinderOverlay(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "scan_line")
-    val progress by transition.animateFloat(
-        initialValue = 0.08f,
-        targetValue = 0.92f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "scan_y",
-    )
+private fun ScannerViewfinderOverlay(
+    animate: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val scanEasing = remember { CubicBezierEasing(0.45f, 0f, 0.55f, 1f) }
+    val progressState = if (animate) {
+        val transition = rememberInfiniteTransition(label = "scan_line")
+        transition.animateFloat(
+            initialValue = 0.08f,
+            targetValue = 0.92f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1900, easing = scanEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "scan_y",
+        )
+    } else {
+        null
+    }
 
     val accent = MiuixTheme.colorScheme.primary
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val cornerLen = 28.dp.toPx()
-        val stroke = 3.5.dp.toPx()
-
-        // Subtle outer rounded frame
-        drawRoundRect(
-            color = Color.White.copy(alpha = 0.28f),
-            cornerRadius = CornerRadius(24.dp.toPx()),
-            style = Stroke(width = 1.dp.toPx()),
-        )
-
-        // Four corner brackets
-        val corners = listOf(
-            Offset(0f, cornerLen) to Offset(0f, 0f),
-            Offset(0f, 0f) to Offset(cornerLen, 0f),
-            Offset(w - cornerLen, 0f) to Offset(w, 0f),
-            Offset(w, 0f) to Offset(w, cornerLen),
-            Offset(0f, h - cornerLen) to Offset(0f, h),
-            Offset(0f, h) to Offset(cornerLen, h),
-            Offset(w - cornerLen, h) to Offset(w, h),
-            Offset(w, h) to Offset(w, h - cornerLen),
-        )
-        for ((start, end) in corners) {
-            drawLine(color = accent, start = start, end = end, strokeWidth = stroke, cap = StrokeCap.Round)
-        }
-
-        // Smooth scanning laser bar
-        val y = h * progress
-        drawLine(
-            brush = Brush.horizontalGradient(
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val cornerLen = 28.dp.toPx()
+            val stroke = 3.5.dp.toPx()
+            val frameStroke = Stroke(width = 1.dp.toPx())
+            val frameRadius = CornerRadius(24.dp.toPx())
+            val frameColor = Color.White.copy(alpha = 0.28f)
+            val laserInset = 14.dp.toPx()
+            val laserStroke = 2.6.dp.toPx()
+            val laserBrush = Brush.horizontalGradient(
                 colors = listOf(Color.Transparent, accent, Color.White, accent, Color.Transparent),
-            ),
-            start = Offset(14.dp.toPx(), y),
-            end = Offset(w - 14.dp.toPx(), y),
-            strokeWidth = 2.6.dp.toPx(),
-            cap = StrokeCap.Round,
-        )
-    }
+                startX = laserInset,
+                endX = (w - laserInset).coerceAtLeast(laserInset + 1f),
+            )
+            val cornerSegments = arrayOf(
+                Offset(0f, cornerLen), Offset(0f, 0f),
+                Offset(0f, 0f), Offset(cornerLen, 0f),
+                Offset(w - cornerLen, 0f), Offset(w, 0f),
+                Offset(w, 0f), Offset(w, cornerLen),
+                Offset(0f, h - cornerLen), Offset(0f, h),
+                Offset(0f, h), Offset(cornerLen, h),
+                Offset(w - cornerLen, h), Offset(w, h),
+                Offset(w, h), Offset(w, h - cornerLen),
+            )
+
+            onDrawBehind {
+                drawRoundRect(
+                    color = frameColor,
+                    cornerRadius = frameRadius,
+                    style = frameStroke,
+                )
+                var i = 0
+                while (i < cornerSegments.size) {
+                    drawLine(
+                        color = accent,
+                        start = cornerSegments[i],
+                        end = cornerSegments[i + 1],
+                        strokeWidth = stroke,
+                        cap = StrokeCap.Round,
+                    )
+                    i += 2
+                }
+                val p = progressState?.value
+                if (p != null) {
+                    val y = h * p
+                    drawLine(
+                        brush = laserBrush,
+                        start = Offset(laserInset, y),
+                        end = Offset(w - laserInset, y),
+                        strokeWidth = laserStroke,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            }
+        },
+    )
 }
 
 private fun vibrateOnDecode(context: Context) {
@@ -844,6 +881,8 @@ private class ProZxingAnalyzer(
     private val reader = createProReader()
     private var lastAnalyzeMs = 0L
     private var frameCount = 0
+    private var yBuffer = ByteArray(0)
+    private var rotBuffer = ByteArray(0)
 
     override fun analyze(image: ImageProxy) {
         if (isPaused()) {
@@ -860,8 +899,10 @@ private class ProZxingAnalyzer(
         try {
             val plane = image.planes.firstOrNull() ?: return
             val buffer = plane.buffer
-            val data = ByteArray(buffer.remaining())
-            buffer.get(data)
+            val remaining = buffer.remaining()
+            if (yBuffer.size < remaining) yBuffer = ByteArray(remaining)
+            val data = yBuffer
+            buffer.get(data, 0, remaining)
             val w = image.width
             val h = image.height
             val stride = plane.rowStride
@@ -889,13 +930,17 @@ private class ProZxingAnalyzer(
                 }
             }
 
-            // 3) Rotated 90-degree fallback on every 4th frame (vertical barcodes)
-            if (frameCount % 4 == 0 && stride == w) {
+            // 3) Rotated 90-degree fallback on every 4th frame (vertical 1D barcodes, stride-safe)
+            if (frameCount % 4 == 0 && stride >= w && remaining >= (h - 1) * stride + w) {
                 reader.reset()
-                val rotated = ByteArray(w * h)
+                val needed = w * h
+                if (rotBuffer.size < needed) rotBuffer = ByteArray(needed)
+                val rotated = rotBuffer
                 for (y in 0 until h) {
+                    val rowOff = y * stride
+                    val dstCol = h - 1 - y
                     for (x in 0 until w) {
-                        rotated[x * h + (h - 1 - y)] = data[y * w + x]
+                        rotated[x * h + dstCol] = data[rowOff + x]
                     }
                 }
                 val rotSource = PlanarYUVLuminanceSource(rotated, h, w, 0, 0, h, w, false)

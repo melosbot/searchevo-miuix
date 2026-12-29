@@ -69,16 +69,19 @@ enum class ShortcutLaunchFailure {
 }
 
 sealed interface ShortcutLaunchResult {
+    val toastMessage: String?
+    val toastLong: Boolean
+
     data class Launched(
         val unfrozenPackage: String? = null,
-        val toastMessage: String? = null,
-        val toastLong: Boolean = false,
+        override val toastMessage: String? = null,
+        override val toastLong: Boolean = false,
     ) : ShortcutLaunchResult
 
     data class Failed(
         val reason: ShortcutLaunchFailure,
-        val toastMessage: String? = null,
-        val toastLong: Boolean = false,
+        override val toastMessage: String? = null,
+        override val toastLong: Boolean = false,
     ) : ShortcutLaunchResult
 }
 
@@ -539,27 +542,5 @@ object DefaultPresets {
             packageName = "com.tencent.mm",
             uri = "#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.tencent.mm;component=com.tencent.mm/.ui.LauncherUI;B.LauncherUI.From.Scaner.Shortcut=true;end",
         ),
-    )
-
-    val shortcutTemplates = listOf(
-        AppShortcutItem("tpl_alipay_scan", "支付宝扫一扫", "支付宝", "com.eg.android.AlipayGphone", "alipayqr://platformapi/startapp?saId=10000007"),
-        AppShortcutItem("tpl_alipay_pay", "支付宝付款码", "支付宝", "com.eg.android.AlipayGphone", "alipayss://platformapi/startapp?appId=20000056&source=shortcut#Intent;component=com.eg.android.AlipayGphone/.FastStartActivity;B.directly=true;B.fromDesktop=true;end"),
-        AppShortcutItem("tpl_alipay_receive", "支付宝收款码", "支付宝", "com.eg.android.AlipayGphone", "alipayqr://platformapi/startapp?saId=20000123"),
-        AppShortcutItem("tpl_alipay_transit", "支付宝乘车码", "支付宝", "com.eg.android.AlipayGphone", "alipayqr://platformapi/startapp?saId=200011235"),
-        AppShortcutItem("tpl_alipay_bill", "支付宝账单", "支付宝", "com.eg.android.AlipayGphone", "alipays://platformapi/startapp?appId=20000003"),
-        AppShortcutItem("tpl_alipay_forest", "蚂蚁森林", "支付宝", "com.eg.android.AlipayGphone", "alipays://platformapi/startapp?appId=60000002"),
-        AppShortcutItem("tpl_alipay_cainiao", "菜鸟裹裹", "支付宝", "com.eg.android.AlipayGphone", "alipays://platformapi/startapp?saId=2021001141626787"),
-        AppShortcutItem("tpl_wechat_scan", "微信扫一扫", "微信", "com.tencent.mm", "#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.tencent.mm;component=com.tencent.mm/.ui.LauncherUI;B.LauncherUI.From.Scaner.Shortcut=true;end"),
-        AppShortcutItem("tpl_wechat_pay", "微信付款码", "微信", "com.tencent.mm", "#Intent;action=com.tencent.mm.action.BIZSHORTCUT;launchFlags=0x4000000;S.LauncherUI.Shortcut.LaunchType=launch_type_offline_wallet;end"),
-        AppShortcutItem("tpl_taobao_order", "淘宝订单", "购物", "com.taobao.taobao", "taobao://taobao.trade.order/orderlist.htm"),
-        AppShortcutItem("tpl_jd_order", "京东订单", "购物", "com.jingdong.app.mall", "openapp.jdmobile://virtual?params={category:jump,des:orderlist}"),
-        AppShortcutItem("tpl_amap", "高德地图", "出行", "com.autonavi.minimap", "androidamap://rootmap"),
-        AppShortcutItem("tpl_bili_hot", "B站热门", "影音", "tv.danmaku.bili", "bilibili://pegasus/channel/v2?tab=hot"),
-        AppShortcutItem("tpl_sys_wifi", "Wi-Fi 设置", "系统", "com.android.settings", "intent:#Intent;action=android.settings.WIFI_SETTINGS;end"),
-        AppShortcutItem("tpl_sys_bt", "蓝牙设置", "系统", "com.android.settings", "intent:#Intent;action=android.settings.BLUETOOTH_SETTINGS;end"),
-        AppShortcutItem("tpl_sys_apps", "应用管理", "系统", "com.android.settings", "intent:#Intent;action=android.settings.APPLICATION_SETTINGS;end"),
-        AppShortcutItem("tpl_sys_battery", "电池与省电", "系统", "com.android.settings", "intent:#Intent;action=android.intent.action.POWER_USAGE_SUMMARY;end"),
-        AppShortcutItem("tpl_clock_timer", "新建计时器", "系统", "com.android.deskclock", "intent:#Intent;action=android.intent.action.SET_TIMER;launchFlags=0x1000c000;end"),
-        AppShortcutItem("tpl_clock_alarm", "新建闹钟", "系统", "com.android.deskclock", "intent:#Intent;action=android.intent.action.SET_ALARM;launchFlags=0x1000c000;end"),
     )
 }

@@ -11,7 +11,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -27,11 +26,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -44,8 +44,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -56,16 +60,19 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.searchevo.miuix.R
@@ -85,10 +92,13 @@ import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassSegmentedTabRow
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
 import top.yukonga.miuix.kmp.icon.symbol.DrawerListHandle
 import top.yukonga.miuix.kmp.icon.symbol.Ok
-import top.yukonga.miuix.kmp.icon.symbol.Pin
 import top.yukonga.miuix.kmp.icon.symbol.Sort1
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleBorder
@@ -97,6 +107,7 @@ import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import kotlin.math.abs
@@ -135,6 +146,59 @@ fun EvoSymbolIcon(
         contentDescription = contentDescription,
         tint = tint,
         modifier = modifier.size(size),
+    )
+}
+
+/** OS4 ChevronBackward symbol mirrored once in RTL, sized to 28.dp for Glass top/sheet headers. */
+@Composable
+fun EvoBackSymbol(
+    contentDescription: String = "返回",
+    tint: Color = MiuixTheme.colorScheme.onSurface,
+    size: Dp = EvoIcons.SizeGlassTopBar,
+    modifier: Modifier = Modifier,
+) {
+    val direction = LocalLayoutDirection.current
+    EvoSymbolIcon(
+        symbol = MiuixIcons.Symbol.ChevronBackward,
+        contentDescription = contentDescription,
+        tint = tint,
+        size = size,
+        modifier = modifier.graphicsLayer {
+            scaleX = if (direction == LayoutDirection.Rtl) -1f else 1f
+        },
+    )
+}
+
+/** OS4 GlassTopAppBar / GlassBottomSheet back button inheriting host material and button diameter. */
+@Composable
+fun EvoGlassBackButton(
+    onBack: () -> Unit,
+    contentDescription: String = "返回",
+    tint: Color = MiuixTheme.colorScheme.onSurface,
+    modifier: Modifier = Modifier,
+) {
+    GlassIconButton(onClick = onBack, modifier = modifier) {
+        EvoBackSymbol(contentDescription = contentDescription, tint = tint)
+    }
+}
+
+/** Resting OS4 segmented switcher for in-flow page controls (2-4 mutually exclusive modes). */
+@Composable
+fun SegmentModeToggle(
+    tabs: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val fallbackBackdrop = rememberLayerBackdrop()
+    GlassSegmentedTabRow(
+        tabs = tabs,
+        selectedIndex = selectedIndex,
+        onSelect = onSelect,
+        backdrop = fallbackBackdrop,
+        surfaceAlpha = 0f,
+        shadow = null,
+        modifier = modifier.fillMaxWidth(),
     )
 }
 
@@ -260,9 +324,10 @@ fun <T> SmoothReorderColumn(
     val uiScope = rememberCoroutineScope()
     val spacingPx = with(density) { itemSpacing.toPx() }
     val latestCommit by rememberUpdatedState(onReorderCommit)
-    val dragShape = remember(highlightDraggingBg) {
-        RoundedCornerShape(if (highlightDraggingBg) 12.dp else 20.dp)
-    }
+    val dragCornerPx = with(density) { (if (highlightDraggingBg) 12.dp else 20.dp).toPx() }
+    val dragBorderPx = with(density) { (if (highlightDraggingBg) 1.dp else 1.2.dp).toPx() }
+    val dragFillBase = MiuixTheme.colorScheme.tertiaryContainer
+    val dragBorderBase = MiuixTheme.colorScheme.primary
 
     var columnCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var localItems by remember { mutableStateOf(items) }
@@ -318,26 +383,12 @@ fun <T> SmoothReorderColumn(
                     }
                 }
 
-                val dragHighlightAlpha by animateFloatAsState(
+                // Read in graphicsLayer / drawWithContent only -> 0 recompositions during lift/drop.
+                val dragHighlightAlphaState = animateFloatAsState(
                     targetValue = if (isDragging) 1f else 0f,
                     animationSpec = folmeSpring(damping = 0.88f, response = 0.22f),
                     label = "reorderHighlight",
                 )
-                val activeFillColor = if (highlightDraggingBg && dragHighlightAlpha > 0.01f) {
-                    MiuixTheme.colorScheme.tertiaryContainer.copy(alpha = 0.42f * dragHighlightAlpha)
-                } else {
-                    Color.Transparent
-                }
-                val activeBorderWidth = when {
-                    dragHighlightAlpha <= 0.01f -> 0.dp
-                    highlightDraggingBg -> 1.dp
-                    else -> 1.2.dp
-                }
-                val activeBorderColor = if (dragHighlightAlpha > 0.01f) {
-                    MiuixTheme.colorScheme.primary.copy(alpha = (if (highlightDraggingBg) 0.34f else 0.44f) * dragHighlightAlpha)
-                } else {
-                    Color.Transparent
-                }
 
                 Box(
                     modifier = Modifier
@@ -349,29 +400,49 @@ fun <T> SmoothReorderColumn(
                         .zIndex(if (isDragging) 20f else if (isSettling) 10f else 0f)
                         .graphicsLayer {
                             val slotOffset = if (dragStartIndex >= 0) (index - dragStartIndex) * step else 0f
+                            val lift = dragHighlightAlphaState.value
+                            val scale = 1f + 0.016f * lift
+                            scaleX = scale
+                            scaleY = scale
                             translationY = when {
                                 isDragging -> activeDragDeltaY - slotOffset
                                 isSettling -> settleDeltaAnim.value - slotOffset
                                 else -> siblingOffsetY.value
                             }
                         }
-                        .background(color = activeFillColor, shape = dragShape)
-                        .then(
-                            if (activeBorderWidth > 0.dp) {
-                                Modifier.border(activeBorderWidth, activeBorderColor, dragShape)
-                            } else {
-                                Modifier
+                        .drawWithContent {
+                            val a = dragHighlightAlphaState.value
+                            val corner = CornerRadius(dragCornerPx, dragCornerPx)
+                            if (highlightDraggingBg && a > 0.01f) {
+                                drawRoundRect(
+                                    color = dragFillBase.copy(alpha = 0.42f * a),
+                                    cornerRadius = corner,
+                                )
                             }
-                        ),
+                            drawContent()
+                            if (a > 0.01f) {
+                                drawRoundRect(
+                                    color = dragBorderBase.copy(alpha = (if (highlightDraggingBg) 0.34f else 0.44f) * a),
+                                    cornerRadius = corner,
+                                    style = Stroke(width = dragBorderPx),
+                                )
+                            }
+                        },
                 ) {
                     val dragHandle: @Composable () -> Unit = {
                         androidx.compose.animation.AnimatedVisibility(
                             visible = reorderEnabled,
-                            enter = fadeIn(folmeSpring(0.90f, 0.24f)) + expandHorizontally(expandFrom = Alignment.End),
-                            exit = fadeOut(folmeSpring(0.92f, 0.20f)) + shrinkHorizontally(shrinkTowards = Alignment.End),
+                            enter = fadeIn(folmeSpring(0.90f, 0.24f)) + expandHorizontally(
+                                animationSpec = folmeSpring(0.90f, 0.24f),
+                                expandFrom = Alignment.End,
+                            ),
+                            exit = fadeOut(folmeSpring(0.92f, 0.20f)) + shrinkHorizontally(
+                                animationSpec = folmeSpring(0.92f, 0.20f),
+                                shrinkTowards = Alignment.End,
+                            ),
                         ) {
                             var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                            val finishDrag: () -> Unit = {
+                            val finishDrag: (Float) -> Unit = { releaseVelocityY ->
                                 if (draggingKey == k) {
                                     val finalList = latestLocalItems
                                     val finalIdx = finalList.indexOfFirst { itemKey(it) == k }
@@ -392,6 +463,7 @@ fun <T> SmoothReorderColumn(
                                             settleDeltaAnim.animateTo(
                                                 targetValue = targetDelta,
                                                 animationSpec = folmeSpring(damping = 0.86f, response = 0.24f),
+                                                initialVelocity = releaseVelocityY.coerceIn(-2400f, 2400f),
                                             )
                                         } finally {
                                             if (dragSessionId == session && settlingKey == k) {
@@ -426,6 +498,8 @@ fun <T> SmoothReorderColumn(
                                             dragStartIndex = idx
                                             activeDragDeltaY = 0f
                                             dragStartColumnY = col.localPositionOf(hc, down.position).y
+                                            val velocityTracker = VelocityTracker()
+                                            velocityTracker.addPosition(down.uptimeMillis, Offset(0f, 0f))
                                             uiScope.launch { settleDeltaAnim.snapTo(0f) }
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
 
@@ -458,6 +532,7 @@ fun <T> SmoothReorderColumn(
                                                         stepPx = currentStep,
                                                     )
                                                     activeDragDeltaY = dampedDelta
+                                                    velocityTracker.addPosition(change.uptimeMillis, Offset(0f, dampedDelta))
                                                     val desiredIdx = computeNextReorderIndex(
                                                         curIndex = curIdx,
                                                         startIndex = dragStartIndex,
@@ -474,7 +549,8 @@ fun <T> SmoothReorderColumn(
                                                     }
                                                 }
                                             } finally {
-                                                finishDrag()
+                                                val vy = runCatching { velocityTracker.calculateVelocity().y }.getOrDefault(0f)
+                                                finishDrag(vy)
                                             }
                                         }
                                     },
@@ -757,38 +833,60 @@ fun JiebaTokenFlow(
         verticalArrangement = Arrangement.spacedBy(spacingDp),
     ) {
         visibleTokens.forEachIndexed { idx, token ->
-            val selected = idx in selectedIndices
-            val baseMod = Modifier
-                .onGloballyPositioned { coords ->
-                    chipBounds[idx] = coords.boundsInParent()
-                }
-                .squircleClip(chipCornerDp)
-                .squircleBackground(
-                    if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surfaceContainerHigh,
-                    chipCornerDp,
-                )
-            val borderMod = if (showBorder) {
-                baseMod.squircleBorder(
-                    width = 1.dp,
-                    color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.outline.copy(alpha = 0.25f),
-                    cornerRadius = chipCornerDp,
-                )
-            } else {
-                baseMod
-            }
-            Box(
-                modifier = borderMod
-                    .selectable(selected = selected, onClick = { onToggleIndex(idx) })
-                    .padding(horizontal = horizontalPaddingDp, vertical = verticalPaddingDp),
-            ) {
-                Text(
-                    text = token,
-                    style = MiuixTheme.textStyles.body2,
-                    color = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            key(idx) {
+                JiebaTokenChip(
+                    token = token,
+                    selected = idx in selectedIndices,
+                    chipCornerDp = chipCornerDp,
+                    horizontalPaddingDp = horizontalPaddingDp,
+                    verticalPaddingDp = verticalPaddingDp,
+                    showBorder = showBorder,
+                    onPositioned = { rect -> chipBounds[idx] = rect },
+                    onToggle = { latestOnToggle(idx) },
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun JiebaTokenChip(
+    token: String,
+    selected: Boolean,
+    chipCornerDp: Dp,
+    horizontalPaddingDp: Dp,
+    verticalPaddingDp: Dp,
+    showBorder: Boolean,
+    onPositioned: (Rect) -> Unit,
+    onToggle: () -> Unit,
+) {
+    val baseMod = Modifier
+        .onGloballyPositioned { coords -> onPositioned(coords.boundsInParent()) }
+        .squircleClip(chipCornerDp)
+        .squircleBackground(
+            if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.surfaceContainerHigh,
+            chipCornerDp,
+        )
+    val borderMod = if (showBorder) {
+        baseMod.squircleBorder(
+            width = 1.dp,
+            color = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.outline.copy(alpha = 0.25f),
+            cornerRadius = chipCornerDp,
+        )
+    } else {
+        baseMod
+    }
+    Box(
+        modifier = borderMod
+            .selectable(selected = selected, onClick = onToggle)
+            .padding(horizontal = horizontalPaddingDp, vertical = verticalPaddingDp),
+    ) {
+        Text(
+            text = token,
+            style = MiuixTheme.textStyles.body2,
+            color = if (selected) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSurface,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        )
     }
 }
 
@@ -839,52 +937,78 @@ fun EngineItemChip(
 }
 
 @Composable
-fun PinActionButton(
-    isPinned: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    IconButton(
-        onClick = onClick,
-        modifier = modifier,
-        backgroundColor = if (isPinned) MiuixTheme.colorScheme.secondaryContainer else Color.Unspecified,
-    ) {
-        EvoSymbolIcon(
-            symbol = MiuixIcons.Symbol.Pin,
-            contentDescription = if (isPinned) "取消置顶" else "置顶",
-            tint = if (isPinned) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantActions,
-            size = EvoIcons.SizeRow,
-        )
-    }
-}
-
-@Composable
 fun GroupedCardItemContainer(
     index: Int,
     totalCount: Int,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    val colors = MiuixTheme.colorScheme
+    val fill = colors.surfaceContainer
     val isFirst = index == 0
     val isLast = index == totalCount - 1
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .padding(bottom = if (isLast) 12.dp else 0.dp)
-            .squircleSurface(
-                color = MiuixTheme.colorScheme.surfaceContainer,
-                topStart = if (isFirst) 16.dp else 0.dp,
-                topEnd = if (isFirst) 16.dp else 0.dp,
-                bottomEnd = if (isLast) 16.dp else 0.dp,
-                bottomStart = if (isLast) 16.dp else 0.dp,
-            )
-            .padding(
+    val top = if (isFirst) 16.dp else 0.dp
+    val bottom = if (isLast) 16.dp else 0.dp
+    val base = modifier
+        .fillMaxWidth()
+        .padding(start = 12.dp, end = 12.dp, bottom = if (isLast) 12.dp else 0.dp)
+    // 2px opaque downward overdraw hides RenderNode 0.5x downsampling seams between joined segments.
+    val joined = if (!isLast && fill.alpha == 1f) {
+        base.drawBehind {
+            if (size.height <= 0f) return@drawBehind
+            val y = (size.height - 2f).coerceAtLeast(0f)
+            drawRect(fill, Offset(0f, y), Size(size.width, size.height + 2f - y))
+        }
+    } else base
+    val surface = if (top == 0.dp && bottom == 0.dp) {
+        joined.background(fill)
+    } else {
+        joined.squircleSurface(
+            color = fill,
+            topStart = top,
+            topEnd = top,
+            bottomEnd = bottom,
+            bottomStart = bottom,
+        )
+    }
+    CompositionLocalProvider(LocalContentColor provides colors.onSurfaceContainer) {
+        Box(
+            modifier = surface.padding(
                 top = if (isFirst) 4.dp else 0.dp,
                 bottom = if (isLast) 4.dp else 0.dp,
             ),
-    ) {
-        content()
+        ) {
+            content()
+        }
+    }
+}
+
+/** LazyListScope helper that joins long groups into a single rounded card with seam overdraw. */
+internal fun <T> LazyListScope.groupedCardItems(
+    items: List<T>,
+    keyPrefix: String,
+    itemKey: (T) -> Any,
+    contentType: Any = "grouped_row",
+    itemContent: @Composable (T) -> Unit,
+) {
+    if (items.isEmpty()) return
+    val total = items.size
+    items(
+        count = total,
+        key = { "$keyPrefix:${itemKey(items[it])}" },
+        contentType = { contentType },
+    ) { index ->
+        GroupedCardItemContainer(
+            index = index,
+            totalCount = total,
+            modifier = Modifier.animateItem(
+                fadeInSpec = null,
+                fadeOutSpec = null,
+                placementSpec = folmeSpring(0.92f, 0.24f),
+            ),
+        ) {
+            itemContent(items[index])
+        }
     }
 }
 

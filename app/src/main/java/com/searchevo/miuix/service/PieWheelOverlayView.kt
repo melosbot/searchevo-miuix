@@ -1,17 +1,17 @@
 package com.searchevo.miuix.service
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
-import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderEffect
@@ -19,13 +19,13 @@ import android.graphics.RenderNode
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.os.Build
+import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.view.Choreographer
 import android.view.View
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.graphics.toArgb
 import com.searchevo.miuix.SearchEvoApp
@@ -43,18 +43,109 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
+import top.yukonga.miuix.kmp.material.GlassMaterials
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
-import top.yukonga.miuix.kmp.material.GlassMaterials
+
+internal object WheelIconLoader {
+    fun loadSlotIcon(context: Context, slot: WheelSlotItem, iconSizePx: Int): Bitmap? = try {
+        when {
+            slot.customIconPath.isNotBlank() -> IconStorage.loadBitmap(slot.customIconPath)
+                ?.let(::roundBitmapToIconCorners)
+            slot.type == WheelSlotType.BUILTIN -> BuiltinActionIcons.loadBitmap(
+                context = context,
+                action = slot.action,
+                sizePx = iconSizePx,
+            )
+            slot.isShellShortcut -> BuiltinActionIcons.loadShellShortcutBitmap(
+                context = context,
+                sizePx = iconSizePx,
+            )
+            slot.packageName.isNotBlank() -> SearchEvoApp.instance.searchRepository.getAppIconBitmap(slot.packageName)
+            else -> null
+        }
+    } catch (_: Throwable) {
+        null // Missing drawable or uninitialized test environment should leave the label usable.
+    }
+
+    /** Anti-aliased 0.24x rounded-corner mask matching BuiltinActionIcons & AppIconView. */
+    fun roundBitmapToIconCorners(src: Bitmap): Bitmap {
+        val w = src.width.coerceAtLeast(1)
+        val h = src.height.coerceAtLeast(1)
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            shader = BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        }
+        val radius = minOf(w, h) * 0.24f
+        c.drawRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), radius, radius, paint)
+        return out
+    }
+}
+
+/**
+ * Lightweight 1D damped harmonic oscillator for 120Hz VSync UI motion (zero allocations).
+ */
+internal class Spring1D(
+    dampingRatio: Float,
+    responseSec: Float,
+    initialValue: Float = 0f,
+    private val epsilon: Float = 0.0015f,
+    private val velocityEpsilon: Float = 0.008f,
+) {
+    private val omega = (2.0 * PI / responseSec.coerceAtLeast(0.05f)).toFloat()
+    private val stiffness = omega * omega
+    private val damping = 2f * dampingRatio.coerceAtLeast(0.1f) * omega
+
+    var value: Float = initialValue
+        private set
+    var target: Float = initialValue
+        set(newTarget) {
+            field = newTarget
+        }
+    var velocity: Float = 0f
+        private set
+
+    val isActive: Boolean
+        get() = abs(value - target) >= epsilon || abs(velocity) >= velocityEpsilon
+
+    fun snapTo(v: Float) {
+        value = v
+        target = v
+        velocity = 0f
+    }
+
+    fun step(dtSec: Float): Boolean {
+        if (!isActive) {
+            value = target
+            velocity = 0f
+            return false
+        }
+        val subDt = dtSec * 0.5f
+        repeat(2) {
+            val accel = -stiffness * (value - target) - damping * velocity
+            velocity += accel * subDt
+            value += velocity * subDt
+        }
+        if (!isActive) {
+            value = target
+            velocity = 0f
+            return false
+        }
+        return true
+    }
+}
 
 /**
  * Side and corner gesture wheels share the same drawing and submenu logic. Targets are computed
  * once per configuration; drawing and hit testing use the same positions and fitted diameters.
+ * All per-frame shaders and paints are pre-allocated and transformed via a reusable Matrix.
  */
 class PieWheelOverlayView(
     context: Context,
@@ -71,6 +162,9 @@ class PieWheelOverlayView(
     private val hideCenterHub: Boolean = true,
     glassStyle: FloatingGlassStyle = FloatingGlassStyle(),
     private val screenBounds: Rect? = null,
+    initialIcons: List<Bitmap?>? = null,
+    initialSubmenuIcons: Map<Int, List<Bitmap?>>? = null,
+    private val clock: () -> Long = SystemClock::uptimeMillis,
 ) : View(context) {
 
     private val density = resources.displayMetrics.density
@@ -144,6 +238,7 @@ class PieWheelOverlayView(
     private val orbSelectedRadius = orbRadius * 1.18f
     private val centerOrbRadius = 28f * density
     private val iconBaseSize = orbDiameter * (if (transparentOrbs) 0.78f else 0.56f)
+    private val iconLoadSizePx = (iconBaseSize * 1.4f).toInt().coerceIn(96, 256)
     private val outerActiveRadius = (sideLayout?.secondaryRadius ?: sideLayout?.primaryRadius ?: desiredRadius) +
         orbSelectedRadius + 28f * density
     private var hubX = anchorX
@@ -171,24 +266,59 @@ class PieWheelOverlayView(
     private var submenuEntryCy: Float = 0f
     private var submenuOriginX: Float = 0f
     private var submenuOriginY: Float = 0f
-    private var submenuExpandProgress: Float = 0f
-    private var submenuExpandAnimator: ValueAnimator? = null
+
+    // 120Hz VSync springs (driven by a single self-stopping Choreographer callback)
+    private val popInnerSpring = Spring1D(
+        dampingRatio = 0.86f,
+        responseSec = 0.25f,
+        initialValue = if (isCorner) 1f else 0.42f,
+    ).apply { target = 1f }
+    private val popOuterSpring = Spring1D(
+        dampingRatio = 0.86f,
+        responseSec = 0.25f,
+        initialValue = if (isCorner) 1f else 0.42f,
+    ).apply { target = 1f }
+    private var popOuterDelayRemainingSec: Float = if (isCorner) 0f else 0.014f
+
+    private val orbSelectSprings = Array(slots.size) { Spring1D(0.88f, 0.17f, 0f) }
+    private var submenuSelectSprings: Array<Spring1D> = emptyArray()
+    private val submenuExpandSpring = Spring1D(0.88f, 0.24f, 0f)
+    private val cancelDimSpring = Spring1D(1.0f, 0.18f, 1f)
+    private val centerSafeSpring = Spring1D(0.92f, 0.18f, if (isCorner) 0f else 1f)
+    private val centerHubSelectSpring = Spring1D(0.88f, 0.17f, if (isCorner) 0f else 1f)
+    private val bannerWidthSpring = Spring1D(0.92f, 0.20f, 0f, epsilon = 0.5f, velocityEpsilon = 2f)
+    private var bannerWidthInitialized: Boolean = false
 
     private var holdSlotIndex: Int = -1
     private var holdProgress: Float = 0f
     private var holdVisible: Boolean = false
+    private var holdStartMs: Long = -1L
+    private var holdDurationMs: Int = 0
+    private var lastHoldClockMs: Long = -1L
     private val holdArcRect = RectF()
+    private val holdWakeRunnable = Runnable {
+        if (isAttachedToWindow && holdVisible && holdSlotIndex >= 0 && holdProgress < 1f) {
+            ensureAnimating()
+        }
+    }
 
-    private var popProgress: Float = if (isCorner) 1f else 0f
-    private val popAnimator: ValueAnimator?
+    private var frameLoopActive: Boolean = false
+    private var lastFrameNanos: Long = 0L
+
     private val screenLoc = IntArray(2)
+    private var cachedOffsetX: Float = 0f
+    private var cachedOffsetY: Float = 0f
     private val iconDstRect = RectF()
     private val pillRect = RectF()
+    private val shadowRect = RectF()
+    private val shaderMatrix = Matrix()
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
     private var iconJob: Job? = null
-    private var iconBitmaps: List<Bitmap?> = if (isCorner) emptyList() else loadIcons()
-    private var submenuIconBitmaps: Map<Int, List<Bitmap?>> = emptyMap()
+    private var iconBitmaps: List<Bitmap?> = initialIcons ?: emptyList()
+    private var submenuIconBitmaps: Map<Int, List<Bitmap?>> = initialSubmenuIcons ?: emptyMap()
+    private val hasPrewarmedIcons: Boolean = initialIcons != null
+    private val hasPrewarmedSubmenuIcons: Boolean = initialSubmenuIcons != null
 
     private val desatColorFilter = ColorMatrixColorFilter(
         ColorMatrix().apply { setSaturation(0.22f) },
@@ -197,49 +327,16 @@ class PieWheelOverlayView(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) BlurredLayerHelper(7f * density) else null
     private var l1BlurNodeDirty: Boolean = true
 
-    private fun loadSlotIcon(slot: WheelSlotItem): Bitmap? = try {
-        when {
-            slot.customIconPath.isNotBlank() -> IconStorage.loadBitmap(slot.customIconPath)
-                ?.let(::roundBitmapToIconCorners)
-            slot.type == WheelSlotType.BUILTIN -> BuiltinActionIcons.loadBitmap(
-                context = context,
-                action = slot.action,
-                sizePx = (iconBaseSize * 1.4f).toInt().coerceIn(96, 256),
-            )
-            slot.isShellShortcut -> BuiltinActionIcons.loadShellShortcutBitmap(
-                context = context,
-                sizePx = (iconBaseSize * 1.4f).toInt().coerceIn(96, 256),
-            )
-            slot.packageName.isNotBlank() -> SearchEvoApp.instance.searchRepository.getAppIconBitmap(slot.packageName)
-            else -> null
-        }
-    } catch (_: android.content.res.Resources.NotFoundException) {
-        null // A missing drawable should leave the label usable.
-    }
-
-    /** Anti-aliased 0.24x rounded-corner mask matching BuiltinActionIcons & AppIconView. */
-    private fun roundBitmapToIconCorners(src: Bitmap): Bitmap {
-        val w = src.width.coerceAtLeast(1)
-        val h = src.height.coerceAtLeast(1)
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            shader = BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-        }
-        val radius = minOf(w, h) * 0.24f
-        c.drawRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), radius, radius, paint)
-        return out
-    }
-
-    private fun loadIcons(): List<Bitmap?> = slots.map(::loadSlotIcon)
-
-    private fun loadSubmenuIcons(): Map<Int, List<Bitmap?>> = buildMap {
-        slots.forEachIndexed { idx, slot ->
-            if (slot.hasSubmenu) {
-                put(idx, slot.children.map(::loadSlotIcon))
-            }
-        }
-    }
+    // Pre-allocated unit shaders transformed per orb/capsule via shaderMatrix (0 allocations in onDraw)
+    private val normalTopColor: Int
+    private val normalBotColor: Int
+    private val accentTopColor: Int
+    private val accentBotColor: Int
+    private val normalFillShader: LinearGradient
+    private val accentFillShader: LinearGradient
+    private val rimShader: LinearGradient
+    private val orbShadowShader: RadialGradient
+    private val orbBloomShader: RadialGradient
 
     private val scrimAlphaMax = if (glassEnabled) {
         if (isDark) 24 else 12
@@ -251,17 +348,18 @@ class PieWheelOverlayView(
         style = Paint.Style.FILL
     }
 
-    // Outer-only ambient halo (`Blur.OUTER`) — feather-light so icons & glass orbs never look heavy
+    private val orbShadowBaseAlpha = if (isDark) 44 else 24
     private val orbShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = if (isDark) Color.argb(18, 0, 0, 0) else Color.argb(10, 20, 32, 56)
         style = Paint.Style.FILL
-        maskFilter = BlurMaskFilter(4.5f * density, BlurMaskFilter.Blur.OUTER)
+    }
+
+    private val capsuleShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (isDark) Color.rgb(0, 0, 0) else Color.rgb(20, 32, 56)
+        style = Paint.Style.FILL
     }
 
     private val orbBloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(68, accentRed, accentGreen, accentBlue)
         style = Paint.Style.FILL
-        maskFilter = BlurMaskFilter(7f * density, BlurMaskFilter.Blur.OUTER)
     }
 
     private val glassFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -273,7 +371,6 @@ class PieWheelOverlayView(
         strokeWidth = edgeStroke.width.value * density
     }
 
-    // Delicate ring marking the Quick Search center safe-zone boundary
     private val safeZoneRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.25f * density
@@ -375,35 +472,208 @@ class PieWheelOverlayView(
     private var cachedBannerWidth: Int = -1
     private var cachedBannerLayout: StaticLayout? = null
 
-    init {
-        if (isCorner) {
-            visibility = GONE
-            alpha = 0f
-        }
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            frameLoopActive = false
+            if (!isAttachedToWindow) return
+            val prevNanos = lastFrameNanos
+            val dtSec = if (prevNanos == 0L) {
+                1f / 120f
+            } else {
+                ((frameTimeNanos - prevNanos) * 1e-9f).coerceIn(1f / 240f, 1f / 30f)
+            }
+            lastFrameNanos = frameTimeNanos
 
-        popAnimator = if (isCorner) null else ValueAnimator.ofFloat(0.32f, 1f).apply {
-            duration = 175L
-            interpolator = OvershootInterpolator(1.06f)
-            addUpdateListener { anim ->
-                popProgress = anim.animatedValue as Float
-                invalidate()
+            var anyActive = false
+            if (!isCorner) {
+                if (popInnerSpring.step(dtSec)) anyActive = true
+                if (popOuterDelayRemainingSec > 0f) {
+                    popOuterDelayRemainingSec = (popOuterDelayRemainingSec - dtSec).coerceAtLeast(0f)
+                    anyActive = true
+                } else if (popOuterSpring.step(dtSec)) {
+                    anyActive = true
+                }
+            }
+            for (i in orbSelectSprings.indices) {
+                if (orbSelectSprings[i].step(dtSec)) anyActive = true
+            }
+            for (i in submenuSelectSprings.indices) {
+                if (submenuSelectSprings[i].step(dtSec)) anyActive = true
+            }
+            if (isSubmenuActive && submenuExpandSpring.step(dtSec)) anyActive = true
+            if (cancelDimSpring.step(dtSec)) anyActive = true
+            if (centerSafeSpring.step(dtSec)) anyActive = true
+            if (centerHubSelectSpring.step(dtSec)) anyActive = true
+            if (bannerWidthInitialized && bannerWidthSpring.step(dtSec)) anyActive = true
+
+            var holdNeedsDelayedWake = false
+            if (holdVisible && holdSlotIndex >= 0 && holdDurationMs > 0 && holdStartMs >= 0L) {
+                val nowMs = clock()
+                val elapsed = (nowMs - holdStartMs).coerceAtLeast(0L)
+                holdProgress = (elapsed.toFloat() / holdDurationMs.toFloat()).coerceIn(0f, 1f)
+                if (holdProgress < 1f) {
+                    if (lastHoldClockMs < 0L || nowMs > lastHoldClockMs) {
+                        lastHoldClockMs = nowMs
+                        anyActive = true
+                    } else {
+                        // Injected/paused clock did not advance across frames; yield on the View Handler
+                        // instead of re-entering a 0ms synthetic Choreographer loop.
+                        holdNeedsDelayedWake = true
+                    }
+                }
+            }
+
+            invalidate()
+            if (anyActive) {
+                scheduleNextFrame()
+            } else {
+                lastFrameNanos = 0L
+                if (holdNeedsDelayedWake) {
+                    removeCallbacks(holdWakeRunnable)
+                    postDelayed(holdWakeRunnable, 16L)
+                }
             }
         }
     }
 
+    init {
+        accentTopColor = Color.argb(if (glassEnabled) 232 else 255, accentRed, accentGreen, accentBlue)
+        val botR = (accentRed * 0.72f).toInt().coerceIn(0, 255)
+        val botG = (accentGreen * 0.76f).toInt().coerceIn(0, 255)
+        val botB = (accentBlue * 0.94f).toInt().coerceIn(0, 255)
+        accentBotColor = Color.argb(if (glassEnabled) 210 else 255, botR, botG, botB)
+
+        if (!glassEnabled) {
+            if (isDark) {
+                normalTopColor = Color.argb(255, 38, 40, 46)
+                normalBotColor = Color.argb(255, 32, 34, 38)
+            } else {
+                normalTopColor = Color.argb(255, 255, 255, 255)
+                normalBotColor = Color.argb(255, 245, 246, 250)
+            }
+        } else if (isDark) {
+            normalTopColor = Color.argb(172, 48, 54, 66)
+            normalBotColor = Color.argb(132, 26, 30, 38)
+        } else {
+            normalTopColor = Color.argb(218, 255, 255, 255)
+            normalBotColor = Color.argb(170, 238, 244, 252)
+        }
+
+        normalFillShader = LinearGradient(-1f, -1f, 1f, 1f, normalTopColor, normalBotColor, Shader.TileMode.CLAMP)
+        accentFillShader = LinearGradient(-1f, -1f, 1f, 1f, accentTopColor, accentBotColor, Shader.TileMode.CLAMP)
+        rimShader = LinearGradient(-1f, -1f, 1f, 1f, rimColors, null, Shader.TileMode.CLAMP)
+
+        val shadowRgb = if (isDark) Color.rgb(0, 0, 0) else Color.rgb(20, 32, 56)
+        orbShadowShader = RadialGradient(
+            0f,
+            0f,
+            1f,
+            intArrayOf(
+                Color.argb(orbShadowBaseAlpha, Color.red(shadowRgb), Color.green(shadowRgb), Color.blue(shadowRgb)),
+                Color.argb((orbShadowBaseAlpha * 0.45f).toInt(), Color.red(shadowRgb), Color.green(shadowRgb), Color.blue(shadowRgb)),
+                Color.TRANSPARENT,
+            ),
+            floatArrayOf(0.70f, 0.87f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        orbShadowPaint.shader = orbShadowShader
+
+        orbBloomShader = RadialGradient(
+            0f,
+            0f,
+            1f,
+            intArrayOf(
+                Color.argb(104, accentRed, accentGreen, accentBlue),
+                Color.argb(46, accentRed, accentGreen, accentBlue),
+                Color.TRANSPARENT,
+            ),
+            floatArrayOf(0.58f, 0.82f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        orbBloomPaint.shader = orbBloomShader
+
+        if (isCorner) {
+            visibility = GONE
+            alpha = 0f
+        }
+    }
+
+    private fun refreshScreenOffset() {
+        getLocationOnScreen(screenLoc)
+        cachedOffsetX = -screenLoc[0].toFloat()
+        cachedOffsetY = -screenLoc[1].toFloat()
+    }
+
+    private fun scheduleNextFrame() {
+        if (!isAttachedToWindow || frameLoopActive) return
+        frameLoopActive = true
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+    }
+
+    private fun ensureAnimating() {
+        if (!isAttachedToWindow) return
+        if (!frameLoopActive) {
+            lastFrameNanos = 0L
+            scheduleNextFrame()
+        }
+    }
+
+    private fun stopFrameLoop() {
+        removeCallbacks(holdWakeRunnable)
+        if (frameLoopActive) {
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+            frameLoopActive = false
+        }
+        lastFrameNanos = 0L
+        lastHoldClockMs = -1L
+    }
+
+    internal fun updateIcons(
+        level1: List<Bitmap?>,
+        submenu: Map<Int, List<Bitmap?>>? = null,
+    ) {
+        if (level1.size == slots.size) {
+            iconBitmaps = level1
+            l1BlurNodeDirty = true
+        }
+        if (submenu != null) {
+            submenuIconBitmaps = submenu
+        }
+        invalidate()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        refreshScreenOffset()
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        popAnimator?.start()
-        val needSubmenuIcons = slots.any { it.hasSubmenu }
-        if ((isCorner || needSubmenuIcons) && displayMode != ItemDisplayMode.TEXT_ONLY) {
+        refreshScreenOffset()
+        if (!isCorner) {
+            ensureAnimating()
+        }
+        val needL1 = !hasPrewarmedIcons && displayMode != ItemDisplayMode.TEXT_ONLY
+        val needL2 = !hasPrewarmedSubmenuIcons && displayMode != ItemDisplayMode.TEXT_ONLY && slots.any { it.hasSubmenu }
+        if (needL1 || needL2) {
             iconJob = CoroutineScope(Dispatchers.Main.immediate).launch {
-                if (isCorner) {
-                    iconBitmaps = withContext(Dispatchers.IO) { loadIcons() }
+                if (needL1) {
+                    iconBitmaps = withContext(Dispatchers.IO) {
+                        slots.map { WheelIconLoader.loadSlotIcon(context, it, iconLoadSizePx) }
+                    }
                     l1BlurNodeDirty = true
                     invalidate()
                 }
-                if (needSubmenuIcons) {
-                    submenuIconBitmaps = withContext(Dispatchers.IO) { loadSubmenuIcons() }
+                if (needL2) {
+                    submenuIconBitmaps = withContext(Dispatchers.IO) {
+                        buildMap {
+                            slots.forEachIndexed { idx, slot ->
+                                if (slot.hasSubmenu) {
+                                    put(idx, slot.children.map { WheelIconLoader.loadSlotIcon(context, it, iconLoadSizePx) })
+                                }
+                            }
+                        }
+                    }
                     invalidate()
                 }
             }
@@ -412,21 +682,31 @@ class PieWheelOverlayView(
 
     override fun onDetachedFromWindow() {
         iconJob?.cancel()
-        popAnimator?.cancel()
-        submenuExpandAnimator?.cancel()
+        stopFrameLoop()
         super.onDetachedFromWindow()
     }
 
     fun resetGesture() {
-        submenuExpandAnimator?.cancel()
-        submenuExpandAnimator = null
+        stopFrameLoop()
         activeParentIndex = -1
         activeSubmenuLayout = null
         submenuSelectedIndex = -1
-        submenuExpandProgress = 0f
+        submenuSelectSprings = emptyArray()
+        submenuExpandSpring.snapTo(0f)
+        for (i in orbSelectSprings.indices) {
+            orbSelectSprings[i].snapTo(0f)
+        }
+        cancelDimSpring.snapTo(1f)
+        centerSafeSpring.snapTo(0f)
+        centerHubSelectSpring.snapTo(0f)
+        bannerWidthInitialized = false
         holdSlotIndex = -1
         holdProgress = 0f
         holdVisible = false
+        holdStartMs = -1L
+        holdDurationMs = 0
+        lastHoldClockMs = -1L
+        removeCallbacks(holdWakeRunnable)
         selectedIndex = -1
         pointerZone = PiePointerZone.CANCEL_OUT_OF_RANGE
         l1BlurNodeDirty = true
@@ -443,21 +723,42 @@ class PieWheelOverlayView(
         pointerZone = PiePointerZone.CANCEL_OUT_OF_RANGE
         selectedIndex = -1
         visibility = VISIBLE
+        refreshScreenOffset()
         invalidate()
     }
 
-    fun setHoldIndicator(slotIndex: Int, progress: Float, visible: Boolean) {
-        if (holdSlotIndex == slotIndex && holdProgress == progress && holdVisible == visible) return
+    fun setHoldIndicator(
+        slotIndex: Int,
+        progress: Float,
+        visible: Boolean,
+        startMs: Long = -1L,
+        durationMs: Int = 0,
+    ) {
+        val clamped = progress.coerceIn(0f, 1f)
+        if (holdSlotIndex == slotIndex && holdProgress == clamped && holdVisible == visible &&
+            holdStartMs == startMs && holdDurationMs == durationMs
+        ) {
+            return
+        }
         holdSlotIndex = slotIndex
-        holdProgress = progress.coerceIn(0f, 1f)
+        holdProgress = clamped
         holdVisible = visible
+        holdStartMs = startMs
+        holdDurationMs = durationMs
+        lastHoldClockMs = -1L
+        removeCallbacks(holdWakeRunnable)
+        if (visible && startMs >= 0L && durationMs > 0) {
+            ensureAnimating()
+        }
         invalidate()
     }
 
     fun isPointerNearOrb(slotIndex: Int, rawX: Float, rawY: Float, radiusFactor: Float = 1.45f): Boolean {
         val orb = orbLayouts.getOrNull(slotIndex) ?: return false
-        val dist = hypot((rawX - orb.cx).toDouble(), (rawY - orb.cy).toDouble()).toFloat()
-        return dist <= orbRadius * radiusFactor
+        val dx = rawX - orb.cx
+        val dy = rawY - orb.cy
+        val limit = orbRadius * radiusFactor
+        return dx * dx + dy * dy <= limit * limit
     }
 
     fun enterSubmenu(parentIndex: Int, originX: Float, originY: Float): Boolean {
@@ -493,26 +794,23 @@ class PieWheelOverlayView(
         submenuOriginX = originX
         submenuOriginY = originY
         submenuSelectedIndex = -1
+        submenuSelectSprings = Array(parent.children.size) { Spring1D(0.88f, 0.17f, 0f) }
         pointerZone = PiePointerZone.CANCEL_OUT_OF_RANGE
         holdSlotIndex = -1
         holdProgress = 0f
         holdVisible = false
+        holdStartMs = -1L
+        holdDurationMs = 0
+        lastHoldClockMs = -1L
+        removeCallbacks(holdWakeRunnable)
         l1BlurNodeDirty = true
         if (isCorner) {
             alpha = 1f
         }
 
-        submenuExpandAnimator?.cancel()
-        submenuExpandProgress = 0f
-        submenuExpandAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 160L
-            interpolator = DecelerateInterpolator(1.6f)
-            addUpdateListener { anim ->
-                submenuExpandProgress = anim.animatedValue as Float
-                invalidate()
-            }
-            start()
-        }
+        submenuExpandSpring.snapTo(0f)
+        submenuExpandSpring.target = 1f
+        ensureAnimating()
         invalidate()
         return true
     }
@@ -534,6 +832,10 @@ class PieWheelOverlayView(
         submenuSelectedIndex = eval.index
         pointerZone = eval.zone
         if (changed) {
+            for (i in submenuSelectSprings.indices) {
+                submenuSelectSprings[i].target = if (i == submenuSelectedIndex && pointerZone == PiePointerZone.SLOT) 1f else 0f
+            }
+            ensureAnimating()
             invalidate()
         }
         return changed
@@ -541,8 +843,13 @@ class PieWheelOverlayView(
 
     fun updatePointer(rawX: Float, rawY: Float, distanceFromDown: Float): Boolean {
         // Only opacity and the main action depend on DOWN. The corner icons stay put.
+        var alphaChanged = false
         val eval = if (cornerLayout != null) {
-            alpha = cornerLayout.opacity(distanceFromDown)
+            val nextAlpha = cornerLayout.opacity(distanceFromDown)
+            if (alpha != nextAlpha) {
+                alpha = nextAlpha
+                alphaChanged = true
+            }
             cornerLayout.evaluate(orbLayouts, rawX, rawY, distanceFromDown)
         } else evaluatePointer(
             localX = rawX,
@@ -564,6 +871,15 @@ class PieWheelOverlayView(
         selectedIndex = eval.index
         pointerZone = eval.zone
         if (changed) {
+            for (i in orbSelectSprings.indices) {
+                orbSelectSprings[i].target = if (i == selectedIndex && pointerZone == PiePointerZone.SLOT) 1f else 0f
+            }
+            cancelDimSpring.target = if (!isCorner && pointerZone == PiePointerZone.CANCEL_OUT_OF_RANGE) 0.56f else 1f
+            centerSafeSpring.target = if (!isCorner && pointerZone == PiePointerZone.CENTER_QUICK_SEARCH) 1f else 0f
+            centerHubSelectSpring.target = if (pointerZone == PiePointerZone.CENTER_QUICK_SEARCH) 1f else 0f
+            ensureAnimating()
+            invalidate()
+        } else if (alphaChanged) {
             invalidate()
         }
         return changed
@@ -577,19 +893,19 @@ class PieWheelOverlayView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val p = popProgress.coerceIn(0f, 1.12f)
-        scrimPaint.alpha = (scrimAlphaMax * p.coerceAtMost(1f)).toInt()
+        val innerP = popInnerSpring.value.coerceIn(0f, 1.12f)
+        val outerP = popOuterSpring.value.coerceIn(0f, 1.12f)
+        scrimPaint.alpha = (scrimAlphaMax * innerP.coerceAtMost(1f)).toInt()
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
         if (orbLayouts.isEmpty()) return
 
-        getLocationOnScreen(screenLoc)
-        val offsetX = -screenLoc[0].toFloat()
-        val offsetY = -screenLoc[1].toFloat()
+        val offsetX = cachedOffsetX
+        val offsetY = cachedOffsetY
 
         if (isSubmenuActive) {
             drawSubmenuScene(canvas, offsetX, offsetY)
         } else {
-            drawLevel1Scene(canvas, p, offsetX, offsetY)
+            drawLevel1Scene(canvas, innerP, outerP, offsetX, offsetY)
         }
 
         // The status capsule must not cover a target, including the first slot on a high swipe.
@@ -607,10 +923,18 @@ class PieWheelOverlayView(
 
         if (singleLineW <= maxPillW) {
             val pillH = 38f * density
+            if (!bannerWidthInitialized) {
+                bannerWidthSpring.snapTo(singleLineW)
+                bannerWidthInitialized = true
+            } else if (abs(bannerWidthSpring.target - singleLineW) > 0.5f) {
+                bannerWidthSpring.target = singleLineW
+                ensureAnimating()
+            }
+            val animatedW = bannerWidthSpring.value.coerceIn(pillH, maxPillW)
             pillRect.set(
-                centerX - singleLineW / 2f,
+                centerX - animatedW / 2f,
                 pillTop,
-                centerX + singleLineW / 2f,
+                centerX + animatedW / 2f,
                 pillTop + pillH,
             )
             drawTabGradeLiquidGlassCapsule(canvas, pillRect, pillH / 2f)
@@ -633,6 +957,8 @@ class PieWheelOverlayView(
                     }
             }
             val pillH = (layout.height + 18f * density).coerceAtLeast(38f * density)
+            bannerWidthSpring.snapTo(maxPillW)
+            bannerWidthInitialized = true
             pillRect.set(
                 centerX - maxPillW / 2f,
                 pillTop,
@@ -669,49 +995,69 @@ class PieWheelOverlayView(
         }
     }
 
-    private fun drawLevel1Scene(canvas: Canvas, p: Float, offsetX: Float, offsetY: Float) {
+    private fun drawLevel1Scene(canvas: Canvas, innerP: Float, outerP: Float, offsetX: Float, offsetY: Float) {
         val saved = canvas.save()
         canvas.translate(offsetX, offsetY)
-        val centerSelected = pointerZone == PiePointerZone.CENTER_QUICK_SEARCH
-        val isCancelZone = pointerZone == PiePointerZone.CANCEL_OUT_OF_RANGE
-        if (!isCorner && centerSelected && p > 0.45f) {
-            val safeR = innerZoneRadius * p.coerceAtMost(1f)
+
+        val safeVis = centerSafeSpring.value.coerceIn(0f, 1f)
+        if (!isCorner && safeVis > 0.01f && innerP > 0.45f) {
+            val safeR = innerZoneRadius * innerP.coerceAtMost(1f)
+            safeZoneFillPaint.alpha = ((if (isDark) 24 else 38) * safeVis).roundToInt()
+            safeZoneRingPaint.alpha = ((if (isDark) 95 else 120) * safeVis).roundToInt()
             canvas.drawCircle(anchorX, anchorY, safeR, safeZoneFillPaint)
             canvas.drawCircle(anchorX, anchorY, safeR, safeZoneRingPaint)
         }
 
-        val orbDimFactor = if (!isCorner && isCancelZone) 0.56f else 1f
+        val orbDimFactor = cancelDimSpring.value.coerceIn(0.4f, 1f)
+        val cornerScale = if (isCorner) {
+            val t = alpha.coerceIn(0f, 1f)
+            val smooth = t * t * (3f - 2f * t)
+            0.90f + 0.10f * smooth
+        } else {
+            1f
+        }
         iconPaint.colorFilter = null
         orbSubLabelPaint.colorFilter = null
 
-        for (orb in orbLayouts) {
-            val i = orb.index
-            val isSelected = i == selectedIndex && pointerZone == PiePointerZone.SLOT
-            val baseR = if (isSelected) orbSelectedRadius else orbRadius
-            val rOrb = baseR * p.coerceAtLeast(0.45f)
-            val cx = anchorX + (orb.cx - anchorX) * p
-            val cy = anchorY + (orb.cy - anchorY) * p
+        for (i in orbLayouts.indices) {
+            val orb = orbLayouts[i]
+            val idx = orb.index
+            val p = if (isCorner) 1f else if (orb.ring == 0) innerP else outerP
+            val posFactor = if (isCorner) 1f else p
+            // Unified orb & icon scale (0.80 -> 1.0 on side wheel pop; 0.90 -> 1.0 smoothstep on corner reveal)
+            val popScale = if (isCorner) {
+                cornerScale
+            } else {
+                val normP = ((p - 0.42f) / 0.58f).coerceIn(0f, 1.12f)
+                0.80f + 0.20f * normP
+            }
+            val selectT = orbSelectSprings.getOrNull(idx)?.value?.coerceIn(0f, 1.15f) ?: 0f
+            val hoverScale = 1f + 0.15f * selectT
+            val rOrb = orbRadius * popScale * hoverScale
+            val iconSz = iconBaseSize * popScale * hoverScale
+            val cx = anchorX + (orb.cx - anchorX) * posFactor
+            val cy = anchorY + (orb.cy - anchorY) * posFactor
 
             drawOrbItem(
                 canvas = canvas,
                 cx = cx,
                 cy = cy,
                 rOrb = rOrb,
-                iconSize = (if (isSelected) iconBaseSize * 1.18f else iconBaseSize) * p.coerceAtMost(1f),
-                bmp = iconBitmaps.getOrNull(i),
-                subLabel = orbSubLabels[i],
-                innerLines = orbInnerLines[i],
-                isSelected = isSelected,
-                showSubLabel = p > 0.72f,
+                iconSize = iconSz,
+                bmp = iconBitmaps.getOrNull(idx),
+                subLabel = orbSubLabels[idx],
+                innerLines = orbInnerLines[idx],
+                selectT = selectT.coerceIn(0f, 1f),
+                showSubLabel = isCorner || p > 0.72f,
                 dimAlphaFactor = orbDimFactor,
                 desaturate = false,
             )
 
-            if (slots.getOrNull(i)?.hasSubmenu == true && p > 0.65f) {
+            if (slots.getOrNull(idx)?.hasSubmenu == true && (isCorner || p > 0.65f)) {
                 drawSubmenuDots(canvas, cx, cy, rOrb, orbDimFactor)
             }
 
-            if (holdVisible && holdSlotIndex == i && holdProgress > 0f) {
+            if (holdVisible && holdSlotIndex == idx && holdProgress > 0f) {
                 val ringR = rOrb + 4f * density
                 holdArcRect.set(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
                 canvas.drawOval(holdArcRect, holdTrackPaint)
@@ -721,8 +1067,10 @@ class PieWheelOverlayView(
 
         // Optional Center Hub orb
         if (!hideCenterHub) {
-            drawTabGradeLiquidGlassOrb(canvas, hubX, hubY, centerOrbRadius * p.coerceAtMost(1f), centerSelected)
-            orbTextPaint.color = if (centerSelected || isDark) Color.WHITE else 0xFF161920.toInt()
+            val hubSelectT = centerHubSelectSpring.value.coerceIn(0f, 1f)
+            val hubScale = if (isCorner) cornerScale else (0.80f + 0.20f * ((innerP - 0.42f) / 0.58f).coerceIn(0f, 1f))
+            drawTabGradeLiquidGlassOrb(canvas, hubX, hubY, centerOrbRadius * hubScale, hubSelectT)
+            orbTextPaint.color = if (hubSelectT > 0.5f || isDark) Color.WHITE else 0xFF161920.toInt()
             orbTextPaint.alpha = 255
             orbTextPaint.clearShadowLayer()
             val centerText = when (pointerZone) {
@@ -741,9 +1089,11 @@ class PieWheelOverlayView(
         val layout = activeSubmenuLayout ?: return
         val parentSlot = slots.getOrNull(parentIdx) ?: return
         val children = parentSlot.children
-        val t = submenuExpandProgress.coerceIn(0f, 1f)
+        val rawT = submenuExpandSpring.value
+        val t = rawT.coerceIn(0f, 1f)
+        val springT = rawT.coerceIn(0f, 1.08f)
 
-        // Layer 1: Non-entry Level-1 orbs dimmed & selectively blurred in place (never moved/re-laid out).
+        // Layer 1: Non-entry Level-1 orbs dimmed & selectively blurred in place via dual RenderNodes (API 31+).
         val helper = blurLayerHelper
         if (
             helper != null &&
@@ -754,21 +1104,26 @@ class PieWheelOverlayView(
             height > 0
         ) {
             if (l1BlurNodeDirty || helper.cachedWidth != width || helper.cachedHeight != height || helper.cachedParentIndex != parentIdx) {
-                helper.record(width, height, parentIdx) { recCanvas ->
-                    recCanvas.save()
-                    recCanvas.translate(offsetX, offsetY)
-                    drawNonEntryLevel1Orbs(recCanvas, parentIdx, dimFactor = 0.42f, desaturate = true)
-                    recCanvas.restore()
-                }
+                helper.record(
+                    w = width,
+                    h = height,
+                    parentIndex = parentIdx,
+                    drawSharp = { recCanvas ->
+                        recCanvas.save()
+                        recCanvas.translate(offsetX, offsetY)
+                        drawNonEntryLevel1Orbs(recCanvas, parentIdx, dimFactor = 0.85f, desaturate = false)
+                        recCanvas.restore()
+                    },
+                    drawBlurred = { recCanvas ->
+                        recCanvas.save()
+                        recCanvas.translate(offsetX, offsetY)
+                        drawNonEntryLevel1Orbs(recCanvas, parentIdx, dimFactor = 0.42f, desaturate = true)
+                        recCanvas.restore()
+                    },
+                )
                 l1BlurNodeDirty = false
             }
-            if (t < 0.98f) {
-                val sharpSaved = canvas.save()
-                canvas.translate(offsetX, offsetY)
-                drawNonEntryLevel1Orbs(canvas, parentIdx, dimFactor = (1f - t) * 0.85f, desaturate = false)
-                canvas.restoreToCount(sharpSaved)
-            }
-            helper.draw(canvas, alpha = t)
+            helper.drawCrossfade(canvas, blurProgress = t)
         } else {
             val bgSaved = canvas.save()
             canvas.translate(offsetX, offsetY)
@@ -786,7 +1141,7 @@ class PieWheelOverlayView(
 
         // Center hub (if visible) shows "取消" only in Level 2 (never Quick Search).
         if (!hideCenterHub) {
-            drawTabGradeLiquidGlassOrb(canvas, hubX, hubY, centerOrbRadius, highlighted = false, dimAlphaFactor = 0.48f)
+            drawTabGradeLiquidGlassOrb(canvas, hubX, hubY, centerOrbRadius, selectT = 0f, dimAlphaFactor = 0.48f)
             orbTextPaint.color = if (isDark) Color.WHITE else 0xFF161920.toInt()
             orbTextPaint.alpha = (255 * 0.72f).toInt()
             orbTextPaint.clearShadowLayer()
@@ -805,7 +1160,7 @@ class PieWheelOverlayView(
                 bmp = iconBitmaps.getOrNull(parentIdx),
                 subLabel = orbSubLabels[parentIdx],
                 innerLines = orbInnerLines[parentIdx],
-                isSelected = false,
+                selectT = 0f,
                 showSubLabel = true,
                 dimAlphaFactor = 1f,
                 desaturate = false,
@@ -813,22 +1168,24 @@ class PieWheelOverlayView(
             canvas.drawCircle(entryOrb.cx, entryOrb.cy, orbRadius + 2f * density, entryAnchorRimPaint)
         }
 
-        // Layer 3: Level-2 children fanning around the entry orb with full clarity & contrast.
+        // Layer 3: Level-2 children fanning around the entry orb with spring expansion & hover morph.
         val childIcons = submenuIconBitmaps[parentIdx]
         val childSubLabels = submenuSubLabels[parentIdx]
         val childInnerLines = submenuInnerLines[parentIdx]
         val childBaseRadius = layout.childDiameter / 2f
         val childBaseIconSize = layout.childDiameter * (if (transparentOrbs) 0.78f else 0.56f)
-        val scaleFactor = 0.55f + 0.45f * t
+        val scaleFactor = 0.64f + 0.36f * springT
 
-        for (orb in layout.orbs) {
+        for (i in layout.orbs.indices) {
+            val orb = layout.orbs[i]
             val idx = orb.index
             if (idx !in children.indices) continue
-            val isSelected = idx == submenuSelectedIndex && pointerZone == PiePointerZone.SLOT
-            val cx = submenuEntryCx + (orb.cx - submenuEntryCx) * t
-            val cy = submenuEntryCy + (orb.cy - submenuEntryCy) * t
-            val rOrb = (if (isSelected) childBaseRadius * 1.16f else childBaseRadius) * scaleFactor
-            val iconSz = (if (isSelected) childBaseIconSize * 1.16f else childBaseIconSize) * scaleFactor
+            val selectT = submenuSelectSprings.getOrNull(idx)?.value?.coerceIn(0f, 1.15f) ?: 0f
+            val hoverScale = 1f + 0.15f * selectT
+            val cx = submenuEntryCx + (orb.cx - submenuEntryCx) * springT
+            val cy = submenuEntryCy + (orb.cy - submenuEntryCy) * springT
+            val rOrb = childBaseRadius * scaleFactor * hoverScale
+            val iconSz = childBaseIconSize * scaleFactor * hoverScale
 
             drawOrbItem(
                 canvas = canvas,
@@ -839,8 +1196,8 @@ class PieWheelOverlayView(
                 bmp = childIcons?.getOrNull(idx),
                 subLabel = childSubLabels?.getOrNull(idx) ?: children[idx].label,
                 innerLines = childInnerLines?.getOrNull(idx) ?: (children[idx].label to null),
-                isSelected = isSelected,
-                showSubLabel = t > 0.65f,
+                selectT = selectT.coerceIn(0f, 1f),
+                showSubLabel = t > 0.62f,
                 dimAlphaFactor = t.coerceAtLeast(0.05f),
                 desaturate = false,
             )
@@ -855,19 +1212,20 @@ class PieWheelOverlayView(
         dimFactor: Float,
         desaturate: Boolean,
     ) {
-        for (orb in orbLayouts) {
-            val i = orb.index
-            if (i == entryIndex) continue
+        for (i in orbLayouts.indices) {
+            val orb = orbLayouts[i]
+            val idx = orb.index
+            if (idx == entryIndex) continue
             drawOrbItem(
                 canvas = canvas,
                 cx = orb.cx,
                 cy = orb.cy,
                 rOrb = orbRadius,
                 iconSize = iconBaseSize,
-                bmp = iconBitmaps.getOrNull(i),
-                subLabel = orbSubLabels[i],
-                innerLines = orbInnerLines[i],
-                isSelected = false,
+                bmp = iconBitmaps.getOrNull(idx),
+                subLabel = orbSubLabels[idx],
+                innerLines = orbInnerLines[idx],
+                selectT = 0f,
                 showSubLabel = true,
                 dimAlphaFactor = dimFactor,
                 desaturate = desaturate,
@@ -884,7 +1242,7 @@ class PieWheelOverlayView(
         bmp: Bitmap?,
         subLabel: String,
         innerLines: Pair<String, String?>,
-        isSelected: Boolean,
+        selectT: Float,
         showSubLabel: Boolean,
         dimAlphaFactor: Float,
         desaturate: Boolean,
@@ -897,9 +1255,9 @@ class PieWheelOverlayView(
         orbSubLabelPaint.colorFilter = if (desaturate) desatColorFilter else null
 
         if (!transparentOrbs || !useIcon) {
-            drawTabGradeLiquidGlassOrb(canvas, cx, cy, rOrb, isSelected, dimAlphaFactor = clampedDim)
-        } else if (isSelected) {
-            canvas.drawCircle(cx, cy, rOrb * 0.96f, orbBloomPaint)
+            drawTabGradeLiquidGlassOrb(canvas, cx, cy, rOrb, selectT, dimAlphaFactor = clampedDim)
+        } else if (selectT > 0.01f) {
+            drawOrbBloom(canvas, cx, cy, rOrb * 1.18f, selectT * clampedDim)
         }
 
         if (useIcon) {
@@ -911,10 +1269,11 @@ class PieWheelOverlayView(
             }
         } else {
             val baseAlpha = (255 * clampedDim).toInt()
-            orbTextPaint.color = if (isSelected || isDark) Color.WHITE else 0xFF161920.toInt()
+            val highlightText = selectT > 0.45f
+            orbTextPaint.color = if (highlightText || isDark) Color.WHITE else 0xFF161920.toInt()
             orbTextPaint.alpha = baseAlpha
             orbTextPaint.colorFilter = if (desaturate) desatColorFilter else null
-            if (isSelected || isDark) {
+            if (highlightText || isDark) {
                 orbTextPaint.setShadowLayer(1.5f * density, 0f, 0.6f * density, Color.argb((55 * clampedDim).toInt(), 0, 0, 0))
             } else {
                 orbTextPaint.clearShadowLayer()
@@ -951,7 +1310,8 @@ class PieWheelOverlayView(
 
     @RequiresApi(Build.VERSION_CODES.S)
     private class BlurredLayerHelper(private val blurRadiusPx: Float) {
-        private val node = RenderNode("PieWheelL1Blur")
+        private val sharpNode = RenderNode("PieWheelL1Sharp")
+        private val blurNode = RenderNode("PieWheelL1Blur")
         var cachedWidth: Int = -1
             private set
         var cachedHeight: Int = -1
@@ -959,49 +1319,70 @@ class PieWheelOverlayView(
         var cachedParentIndex: Int = -1
             private set
 
-        fun record(w: Int, h: Int, parentIndex: Int, drawBlock: (Canvas) -> Unit) {
+        fun record(
+            w: Int,
+            h: Int,
+            parentIndex: Int,
+            drawSharp: (Canvas) -> Unit,
+            drawBlurred: (Canvas) -> Unit,
+        ) {
             cachedWidth = w
             cachedHeight = h
             cachedParentIndex = parentIndex
-            node.setPosition(0, 0, w, h)
-            node.setRenderEffect(
+
+            sharpNode.setPosition(0, 0, w, h)
+            val sharpCanvas = sharpNode.beginRecording(w, h)
+            try {
+                drawSharp(sharpCanvas)
+            } finally {
+                sharpNode.endRecording()
+            }
+
+            blurNode.setPosition(0, 0, w, h)
+            blurNode.setRenderEffect(
                 RenderEffect.createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.DECAL),
             )
-            val recCanvas = node.beginRecording(w, h)
+            val blurCanvas = blurNode.beginRecording(w, h)
             try {
-                drawBlock(recCanvas)
+                drawBlurred(blurCanvas)
             } finally {
-                node.endRecording()
+                blurNode.endRecording()
             }
         }
 
-        fun draw(canvas: Canvas, alpha: Float) {
-            node.alpha = alpha.coerceIn(0f, 1f)
-            canvas.drawRenderNode(node)
+        fun drawCrossfade(canvas: Canvas, blurProgress: Float) {
+            val t = blurProgress.coerceIn(0f, 1f)
+            if (t < 0.99f) {
+                sharpNode.alpha = 1f - t
+                canvas.drawRenderNode(sharpNode)
+            }
+            if (t > 0.01f) {
+                blurNode.alpha = t
+                canvas.drawRenderNode(blurNode)
+            }
         }
     }
 
-    private fun wheelColors(highlighted: Boolean, dimAlphaFactor: Float): Pair<Int, Int> {
-        fun scaleAlpha(alpha: Int): Int = (alpha * dimAlphaFactor).toInt().coerceIn(0, 255)
-        if (highlighted) {
-            val top = Color.argb(scaleAlpha(if (glassEnabled) 232 else 255), accentRed, accentGreen, accentBlue)
-            val botR = (accentRed * 0.72f).toInt().coerceIn(0, 255)
-            val botG = (accentGreen * 0.76f).toInt().coerceIn(0, 255)
-            val botB = (accentBlue * 0.94f).toInt().coerceIn(0, 255)
-            return top to Color.argb(scaleAlpha(if (glassEnabled) 210 else 255), botR, botG, botB)
-        }
-        if (!glassEnabled) {
-            return if (isDark) {
-                Color.argb(scaleAlpha(255), 38, 40, 46) to Color.argb(scaleAlpha(255), 32, 34, 38)
-            } else {
-                Color.argb(scaleAlpha(255), 255, 255, 255) to Color.argb(scaleAlpha(255), 245, 246, 250)
-            }
-        }
-        return if (isDark) {
-            Color.argb(scaleAlpha(172), 48, 54, 66) to Color.argb(scaleAlpha(132), 26, 30, 38)
-        } else {
-            Color.argb(scaleAlpha(218), 255, 255, 255) to Color.argb(scaleAlpha(170), 238, 244, 252)
-        }
+    private fun drawOrbBloom(canvas: Canvas, cx: Float, cy: Float, haloRadius: Float, strength: Float) {
+        val a = (255f * strength).roundToInt().coerceIn(0, 255)
+        if (a <= 0) return
+        shaderMatrix.setScale(haloRadius, haloRadius)
+        shaderMatrix.postTranslate(cx, cy)
+        orbBloomShader.setLocalMatrix(shaderMatrix)
+        orbBloomPaint.alpha = a
+        canvas.drawCircle(cx, cy, haloRadius, orbBloomPaint)
+    }
+
+    private fun drawOrbShadow(canvas: Canvas, cx: Float, cy: Float, radius: Float, strength: Float) {
+        val a = (255f * strength).roundToInt().coerceIn(0, 255)
+        if (a <= 0) return
+        val shadowR = radius + 6f * density
+        val sy = cy + 2f * density
+        shaderMatrix.setScale(shadowR, shadowR)
+        shaderMatrix.postTranslate(cx, sy)
+        orbShadowShader.setLocalMatrix(shaderMatrix)
+        orbShadowPaint.alpha = a
+        canvas.drawCircle(cx, sy, shadowR, orbShadowPaint)
     }
 
     private fun drawTabGradeLiquidGlassOrb(
@@ -1009,57 +1390,72 @@ class PieWheelOverlayView(
         cx: Float,
         cy: Float,
         radius: Float,
-        highlighted: Boolean,
+        selectT: Float,
         dimAlphaFactor: Float = 1f,
     ) {
-        if (highlighted) {
-            canvas.drawCircle(cx, cy, radius + 2f * density, orbBloomPaint)
-        } else {
-            orbShadowPaint.alpha = ((if (isDark) 18 else 10) * dimAlphaFactor).toInt()
-            canvas.drawCircle(cx, cy + 2f * density, radius, orbShadowPaint)
+        val clampedSelect = selectT.coerceIn(0f, 1f)
+        if (clampedSelect < 0.99f) {
+            drawOrbShadow(canvas, cx, cy, radius, (1f - clampedSelect) * dimAlphaFactor)
+        }
+        if (clampedSelect > 0.01f) {
+            drawOrbBloom(canvas, cx, cy, radius + 9f * density, clampedSelect * dimAlphaFactor)
         }
 
-        val (cTop, cBot) = wheelColors(highlighted, dimAlphaFactor)
-        glassFillPaint.shader = LinearGradient(
-            cx - radius, cy - radius,
-            cx + radius, cy + radius,
-            cTop,
-            cBot,
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawCircle(cx, cy, radius, glassFillPaint)
+        val safeRadius = radius.coerceAtLeast(1f)
+        shaderMatrix.setScale(safeRadius, safeRadius)
+        shaderMatrix.postTranslate(cx, cy)
+
+        if (clampedSelect < 0.99f) {
+            normalFillShader.setLocalMatrix(shaderMatrix)
+            glassFillPaint.shader = normalFillShader
+            glassFillPaint.alpha = (255f * dimAlphaFactor).roundToInt().coerceIn(0, 255)
+            canvas.drawCircle(cx, cy, radius, glassFillPaint)
+        }
+        if (clampedSelect > 0.01f) {
+            accentFillShader.setLocalMatrix(shaderMatrix)
+            glassFillPaint.shader = accentFillShader
+            glassFillPaint.alpha = (255f * clampedSelect * dimAlphaFactor).roundToInt().coerceIn(0, 255)
+            canvas.drawCircle(cx, cy, radius, glassFillPaint)
+        }
         glassFillPaint.shader = null
+        glassFillPaint.alpha = 255
 
         if (glassEnabled) {
-            rimStrokePaint.alpha = (255 * dimAlphaFactor).roundToInt().coerceIn(0, 255)
-            rimStrokePaint.shader = LinearGradient(
-                cx - radius, cy - radius, cx + radius, cy + radius, rimColors, null, Shader.TileMode.CLAMP,
-            )
+            rimShader.setLocalMatrix(shaderMatrix)
+            rimStrokePaint.shader = rimShader
+            rimStrokePaint.alpha = (255f * dimAlphaFactor).roundToInt().coerceIn(0, 255)
             canvas.drawCircle(cx, cy, radius - rimStrokePaint.strokeWidth * 0.5f, rimStrokePaint)
             rimStrokePaint.shader = null
         }
     }
 
     private fun drawTabGradeLiquidGlassCapsule(canvas: Canvas, rect: RectF, cornerRadius: Float) {
-        orbShadowPaint.alpha = if (isDark) 18 else 10
-        canvas.drawRoundRect(rect, cornerRadius, cornerRadius, orbShadowPaint)
+        // Two feather-light concentric shadow passes (hardware-accelerated, zero BlurMaskFilter churn)
+        val baseShadow = if (isDark) 18 else 10
+        val padOuter = 3.5f * density
+        shadowRect.set(rect.left - padOuter, rect.top - padOuter + 1.5f * density, rect.right + padOuter, rect.bottom + padOuter + 1.5f * density)
+        capsuleShadowPaint.alpha = (baseShadow * 0.45f).toInt()
+        canvas.drawRoundRect(shadowRect, cornerRadius + padOuter, cornerRadius + padOuter, capsuleShadowPaint)
+        val padInner = 1.5f * density
+        shadowRect.set(rect.left - padInner, rect.top - padInner + 1.2f * density, rect.right + padInner, rect.bottom + padInner + 1.2f * density)
+        capsuleShadowPaint.alpha = (baseShadow * 0.70f).toInt()
+        canvas.drawRoundRect(shadowRect, cornerRadius + padInner, cornerRadius + padInner, capsuleShadowPaint)
 
-        val (cTop, cBot) = wheelColors(highlighted = false, dimAlphaFactor = 1f)
-        glassFillPaint.shader = LinearGradient(
-            rect.left, rect.top,
-            rect.right, rect.bottom,
-            cTop,
-            cBot,
-            Shader.TileMode.CLAMP,
-        )
+        val halfW = (rect.width() * 0.5f).coerceAtLeast(1f)
+        val halfH = (rect.height() * 0.5f).coerceAtLeast(1f)
+        shaderMatrix.setScale(halfW, halfH)
+        shaderMatrix.postTranslate(rect.centerX(), rect.centerY())
+
+        normalFillShader.setLocalMatrix(shaderMatrix)
+        glassFillPaint.shader = normalFillShader
+        glassFillPaint.alpha = 255
         canvas.drawRoundRect(rect, cornerRadius, cornerRadius, glassFillPaint)
         glassFillPaint.shader = null
 
         if (glassEnabled) {
+            rimShader.setLocalMatrix(shaderMatrix)
+            rimStrokePaint.shader = rimShader
             rimStrokePaint.alpha = 255
-            rimStrokePaint.shader = LinearGradient(
-                rect.left, rect.top, rect.right, rect.bottom, rimColors, null, Shader.TileMode.CLAMP,
-            )
             canvas.drawRoundRect(rect, cornerRadius, cornerRadius, rimStrokePaint)
             rimStrokePaint.shader = null
         }
@@ -1105,18 +1501,25 @@ class PieWheelOverlayView(
             }
             val dx = localX - anchorX
             val dy = localY - anchorY
-            val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            val distSq = dx * dx + dy * dy
 
-            if (dist < innerZoneRadius) {
+            if (distSq < innerZoneRadius * innerZoneRadius) {
                 return PointerEvalResult(PiePointerZone.CENTER_QUICK_SEARCH, -1)
             }
-            if (dist > outerActiveRadius) {
+            if (distSq > outerActiveRadius * outerActiveRadius) {
                 return PointerEvalResult(PiePointerZone.CANCEL_OUT_OF_RANGE, -1)
             }
+            val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
 
             val targetRing = if (secondaryOrbitRadius != null) {
                 val mid = (primaryOrbitRadius + secondaryOrbitRadius) * 0.5f
-                val currentRing = orbs.firstOrNull { it.index == currentSelectedIndex }?.ring
+                var currentRing = -1
+                for (i in orbs.indices) {
+                    if (orbs[i].index == currentSelectedIndex) {
+                        currentRing = orbs[i].ring
+                        break
+                    }
+                }
                 val threshold = when (currentRing) {
                     0 -> mid + hysteresisPx
                     1 -> mid - hysteresisPx
@@ -1126,30 +1529,46 @@ class PieWheelOverlayView(
             } else {
                 0
             }
-            val candidates = orbs.filter { it.ring == targetRing }.ifEmpty { orbs }
 
-            val directHit = candidates.minByOrNull { orb ->
-                hypot((localX - orb.cx).toDouble(), (localY - orb.cy).toDouble()).toFloat()
-            }?.takeIf { orb ->
-                hypot((localX - orb.cx).toDouble(), (localY - orb.cy).toDouble()).toFloat() <= orbRadius * 1.15f
+            var candidateCount = 0
+            for (i in orbs.indices) {
+                if (orbs[i].ring == targetRing) candidateCount++
             }
-            if (directHit != null) {
-                return PointerEvalResult(PiePointerZone.SLOT, directHit.index)
-            }
+            val filterByRing = candidateCount > 0
+            if (!filterByRing) candidateCount = orbs.size
 
+            val directHitRadius = orbRadius * 1.15f
+            val directHitRadiusSq = directHitRadius * directHitRadius
+            var directBestIndex = -1
+            var directBestDistSq = Float.POSITIVE_INFINITY
             val pointerDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
-            var bestIdx = -1
+            var angleBestIdx = -1
             var bestAngleDiff = Float.MAX_VALUE
-            for (orb in candidates) {
+
+            for (i in orbs.indices) {
+                val orb = orbs[i]
+                if (filterByRing && orb.ring != targetRing) continue
+                val odx = localX - orb.cx
+                val ody = localY - orb.cy
+                val oDistSq = odx * odx + ody * ody
+                if (oDistSq < directBestDistSq) {
+                    directBestDistSq = oDistSq
+                    directBestIndex = orb.index
+                }
                 val diff = abs(normalizeAngleDeg(pointerDeg - orb.angleDeg))
                 if (diff < bestAngleDiff) {
                     bestAngleDiff = diff
-                    bestIdx = orb.index
+                    angleBestIdx = orb.index
                 }
             }
-            val maxAngleDiff = (sweepTotalDeg / candidates.size.coerceAtLeast(1) * 0.65f).coerceIn(22f, 38f)
-            return if (bestIdx >= 0 && bestAngleDiff <= maxAngleDiff) {
-                PointerEvalResult(PiePointerZone.SLOT, bestIdx)
+
+            if (directBestIndex >= 0 && directBestDistSq <= directHitRadiusSq) {
+                return PointerEvalResult(PiePointerZone.SLOT, directBestIndex)
+            }
+
+            val maxAngleDiff = (sweepTotalDeg / candidateCount.coerceAtLeast(1) * 0.65f).coerceIn(22f, 38f)
+            return if (angleBestIdx >= 0 && bestAngleDiff <= maxAngleDiff) {
+                PointerEvalResult(PiePointerZone.SLOT, angleBestIdx)
             } else {
                 PointerEvalResult(PiePointerZone.CANCEL_OUT_OF_RANGE, -1)
             }

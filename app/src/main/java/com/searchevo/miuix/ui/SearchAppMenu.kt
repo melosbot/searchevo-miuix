@@ -198,9 +198,10 @@ internal fun SearchAppMenu(
         )
         Column(
             Modifier.fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom))
                 .panelScroll(scroll)
-                .padding(innerPadding).padding(bottom = 16.dp),
+                .padding(innerPadding)
+                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom))
+                .padding(bottom = 16.dp),
         ) {
             val usage = stringResource(
                 if (searchState.appUsageStatus == AppUsageStatus.ACTIVE) R.string.app_usage_global else R.string.app_usage_local,

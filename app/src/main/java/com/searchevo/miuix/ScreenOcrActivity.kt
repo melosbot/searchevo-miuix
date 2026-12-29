@@ -5,6 +5,8 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -19,10 +21,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,18 +65,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -120,6 +133,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
+import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -129,6 +143,7 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassFloatingActionButton
 import top.yukonga.miuix.kmp.glass.GlassFloatingToolbar
+import top.yukonga.miuix.kmp.glass.GlassMotion
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.AiScan
 import top.yukonga.miuix.kmp.icon.symbol.Album1
@@ -520,10 +535,11 @@ private fun ScreenOcrFullScreenOverlay(
     val selectedTokenIndices = remember { mutableStateListOf<Int>() }
     // Expanded by default so status, engine switch, and OCR actions are immediately reachable.
     var panelExpanded by remember { mutableStateOf(true) }
-    var marqueeStart by remember { mutableStateOf<Offset?>(null) }
-    var marqueeCurrent by remember { mutableStateOf<Offset?>(null) }
-    var fabOffsetX by remember { mutableFloatStateOf(-1f) }
-    var fabOffsetY by remember { mutableFloatStateOf(-1f) }
+    val marqueeStartState = remember { mutableStateOf<Offset?>(null) }
+    val marqueeCurrentState = remember { mutableStateOf<Offset?>(null) }
+    val fabOffsetX = remember { Animatable(-1f) }
+    val fabOffsetY = remember { Animatable(-1f) }
+    val fabScope = rememberCoroutineScope()
 
     LaunchedEffect(currentBitmap, activeEngine, ocrConfig, pluginBlocks) {
         val bmp = currentBitmap
@@ -568,6 +584,13 @@ private fun ScreenOcrFullScreenOverlay(
             }
         }.onFailure { err ->
             statusLabel = err.message ?: "OCR 出错：${err.javaClass.simpleName}"
+        }
+    }
+
+    // O(1) lookup for selection order badges (eliminates O(N^2) indexOf in overlay & list)
+    val selectedOrderMap = remember(selectedIndices.toList()) {
+        buildMap(selectedIndices.size) {
+            selectedIndices.forEachIndexed { pos, blockIdx -> put(blockIdx, pos + 1) }
         }
     }
 
@@ -714,9 +737,9 @@ private fun ScreenOcrFullScreenOverlay(
                     ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    itemsIndexed(blocks) { idx, block ->
-                        val orderPos = selectedIndices.indexOf(idx)
-                        val active = orderPos >= 0
+                    itemsIndexed(blocks, key = { idx, _ -> idx }, contentType = { _, _ -> "ocr_block" }) { idx, block ->
+                        val orderNum = selectedOrderMap[idx]
+                        val active = orderNum != null
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
@@ -732,7 +755,7 @@ private fun ScreenOcrFullScreenOverlay(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                if (active) {
+                                if (orderNum != null) {
                                     Box(
                                         modifier = Modifier
                                             .widthIn(min = 24.dp)
@@ -743,7 +766,7 @@ private fun ScreenOcrFullScreenOverlay(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
-                                            text = "${orderPos + 1}",
+                                            text = "$orderNum",
                                             style = MiuixTheme.textStyles.footnote2,
                                             color = MiuixTheme.colorScheme.onPrimary,
                                             fontWeight = FontWeight.Bold,
@@ -780,22 +803,22 @@ private fun ScreenOcrFullScreenOverlay(
                             .pointerInput(blocks, offsetX, offsetY, scale) {
                                 detectDragGestures(
                                     onDragStart = { start ->
-                                        marqueeStart = start
-                                        marqueeCurrent = start
+                                        marqueeStartState.value = start
+                                        marqueeCurrentState.value = start
                                     },
                                     onDragCancel = {
-                                        marqueeStart = null
-                                        marqueeCurrent = null
+                                        marqueeStartState.value = null
+                                        marqueeCurrentState.value = null
                                     },
                                     onDrag = { change, _ ->
                                         change.consume()
-                                        marqueeCurrent = change.position
+                                        marqueeCurrentState.value = change.position
                                     },
                                     onDragEnd = {
-                                        val s = marqueeStart
-                                        val e = marqueeCurrent
-                                        marqueeStart = null
-                                        marqueeCurrent = null
+                                        val s = marqueeStartState.value
+                                        val e = marqueeCurrentState.value
+                                        marqueeStartState.value = null
+                                        marqueeCurrentState.value = null
                                         if (s != null && e != null) {
                                             val ml = min(s.x, e.x)
                                             val mt = min(s.y, e.y)
@@ -837,96 +860,127 @@ private fun ScreenOcrFullScreenOverlay(
                                 .background(Color.Black.copy(alpha = if (isFromGallery) 0.16f else 0.08f)),
                         )
 
-                        val mStart = marqueeStart
-                        val mEnd = marqueeCurrent
-                        val marqueeL = if (mStart != null && mEnd != null) min(mStart.x, mEnd.x) else null
-                        val marqueeT = if (mStart != null && mEnd != null) min(mStart.y, mEnd.y) else null
-                        val marqueeR = if (mStart != null && mEnd != null) maxOf(mStart.x, mEnd.x) else null
-                        val marqueeB = if (mStart != null && mEnd != null) maxOf(mStart.y, mEnd.y) else null
-
                         blocks.forEachIndexed { idx, block ->
-                            val orderPos = selectedIndices.indexOf(idx)
-                            val active = orderPos >= 0
-                            val bl = offsetX + block.rect.left * scale
-                            val bt = offsetY + block.rect.top * scale
-                            val br = offsetX + block.rect.right * scale
-                            val bb = offsetY + block.rect.bottom * scale
-                            val previewInBox = marqueeL != null && marqueeT != null && marqueeR != null && marqueeB != null &&
-                                br >= marqueeL && bl <= marqueeR && bb >= marqueeT && bt <= marqueeB
+                            key(idx) {
+                                val orderNum = selectedOrderMap[idx]
+                                val active = orderNum != null
+                                val bl = offsetX + block.rect.left * scale
+                                val bt = offsetY + block.rect.top * scale
 
-                            val bx = bl.roundToInt()
-                            val by = bt.roundToInt()
-                            val bw = with(density) { (block.rect.width() * scale).coerceAtLeast(18f).toDp() }
-                            val bh = with(density) { (block.rect.height() * scale).coerceAtLeast(16f).toDp() }
+                                val bx = bl.roundToInt()
+                                val by = bt.roundToInt()
+                                val bw = with(density) { (block.rect.width() * scale).coerceAtLeast(18f).toDp() }
+                                val bh = with(density) { (block.rect.height() * scale).coerceAtLeast(16f).toDp() }
 
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .offset { IntOffset(bx, by) }
-                                    .size(width = bw, height = bh)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(
-                                        when {
-                                            active -> miuixPrimary.copy(alpha = 0.44f)
-                                            previewInBox -> miuixPrimary.copy(alpha = 0.28f)
-                                            else -> Color.White.copy(alpha = 0.14f)
-                                        }
-                                    )
-                                    .border(
-                                        width = if (active || previewInBox) 1.5.dp else 0.85.dp,
-                                        color = if (active) Color.White else miuixPrimary.copy(alpha = 0.82f),
-                                        shape = RoundedCornerShape(5.dp),
-                                    )
-                                    .semantics { contentDescription = block.text }
-                                    .selectable(selected = active) {
-                                        if (active) selectedIndices.remove(idx) else selectedIndices.add(idx)
-                                    },
-                            )
-
-                            if (active) {
-                                val badgePx = with(density) { 16.dp.toPx() }
-                                val badgeX = (bx - badgePx * 0.42f).roundToInt().coerceAtLeast(2)
-                                val badgeY = (by - badgePx * 0.55f).roundToInt().coerceAtLeast(2)
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopStart)
-                                        .offset { IntOffset(badgeX, badgeY) }
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .background(miuixPrimary)
-                                        .border(1.dp, Color.White, CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "${orderPos + 1}",
-                                        style = MiuixTheme.textStyles.footnote2,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                    )
+                                        .offset { IntOffset(bx, by) }
+                                        .size(width = bw, height = bh)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(
+                                            if (active) miuixPrimary.copy(alpha = 0.44f)
+                                            else Color.White.copy(alpha = 0.14f)
+                                        )
+                                        .border(
+                                            width = if (active) 1.5.dp else 0.85.dp,
+                                            color = if (active) Color.White else miuixPrimary.copy(alpha = 0.82f),
+                                            shape = RoundedCornerShape(5.dp),
+                                        )
+                                        .semantics { contentDescription = block.text }
+                                        .selectable(selected = active) {
+                                            if (active) selectedIndices.remove(idx) else selectedIndices.add(idx)
+                                        },
+                                )
+
+                                if (orderNum != null) {
+                                    val badgePx = with(density) { 16.dp.toPx() }
+                                    val badgeX = (bx - badgePx * 0.42f).roundToInt().coerceAtLeast(2)
+                                    val badgeY = (by - badgePx * 0.55f).roundToInt().coerceAtLeast(2)
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .offset { IntOffset(badgeX, badgeY) }
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(miuixPrimary)
+                                            .border(1.dp, Color.White, CircleShape),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "$orderNum",
+                                            style = MiuixTheme.textStyles.footnote2,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        if (marqueeL != null && marqueeT != null && marqueeR != null && marqueeB != null) {
-                            val mw = with(density) { (marqueeR - marqueeL).coerceAtLeast(2f).toDp() }
-                            val mh = with(density) { (marqueeB - marqueeT).coerceAtLeast(2f).toDp() }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .offset { IntOffset(marqueeL.roundToInt(), marqueeT.roundToInt()) }
-                                    .size(width = mw, height = mh)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(miuixPrimary.copy(alpha = 0.16f))
-                                    .border(1.6.dp, miuixPrimary, RoundedCornerShape(8.dp)),
+                        // Draw-phase marquee preview + box (0 recompositions per frame while dragging).
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val mStart = marqueeStartState.value ?: return@Canvas
+                            val mEnd = marqueeCurrentState.value ?: return@Canvas
+                            val ml = min(mStart.x, mEnd.x)
+                            val mt = min(mStart.y, mEnd.y)
+                            val mr = maxOf(mStart.x, mEnd.x)
+                            val mb = maxOf(mStart.y, mEnd.y)
+                            val boxRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                            val previewFill = miuixPrimary.copy(alpha = 0.28f)
+                            val previewStroke = Stroke(width = 1.5.dp.toPx())
+                            for (i in blocks.indices) {
+                                if (i in selectedOrderMap) continue
+                                val r = blocks[i].rect
+                                val bl = offsetX + r.left * scale
+                                val bt = offsetY + r.top * scale
+                                val br = offsetX + r.right * scale
+                                val bb = offsetY + r.bottom * scale
+                                if (br >= ml && bl <= mr && bb >= mt && bt <= mb) {
+                                    val rw = (br - bl).coerceAtLeast(18f)
+                                    val rh = (bb - bt).coerceAtLeast(16f)
+                                    drawRoundRect(
+                                        color = previewFill,
+                                        topLeft = Offset(bl, bt),
+                                        size = Size(rw, rh),
+                                        cornerRadius = boxRadius,
+                                    )
+                                    drawRoundRect(
+                                        color = miuixPrimary,
+                                        topLeft = Offset(bl, bt),
+                                        size = Size(rw, rh),
+                                        cornerRadius = boxRadius,
+                                        style = previewStroke,
+                                    )
+                                }
+                            }
+                            val marqueeRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                            val marqueeSize = Size((mr - ml).coerceAtLeast(2f), (mb - mt).coerceAtLeast(2f))
+                            drawRoundRect(
+                                color = miuixPrimary.copy(alpha = 0.16f),
+                                topLeft = Offset(ml, mt),
+                                size = marqueeSize,
+                                cornerRadius = marqueeRadius,
+                            )
+                            drawRoundRect(
+                                color = miuixPrimary,
+                                topLeft = Offset(ml, mt),
+                                size = marqueeSize,
+                                cornerRadius = marqueeRadius,
+                                style = Stroke(width = 1.6.dp.toPx()),
                             )
                         }
                     }
                 }
             }
 
-            if (isRecognizing) {
+            AnimatedVisibility(
+                visible = isRecognizing,
+                enter = fadeIn(GlassMotion.fadeIn()) + scaleIn(folmeSpring(0.90f, 0.24f), initialScale = 0.92f),
+                exit = fadeOut(GlassMotion.fadeOut()) + scaleOut(folmeSpring(0.95f, 0.18f), targetScale = 0.94f),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
                 GlassFloatingToolbar(
-                    modifier = Modifier.align(Alignment.Center),
                     backdrop = backdrop,
                     outSidePadding = PaddingValues(0.dp),
                 ) {
@@ -949,8 +1003,8 @@ private fun ScreenOcrFullScreenOverlay(
             ) {
                 AnimatedVisibility(
                     visible = panelExpanded && (bmp != null || blocks.isNotEmpty()),
-                    enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
-                    exit = fadeOut() + slideOutVertically(targetOffsetY = { -it }),
+                    enter = fadeIn(GlassMotion.fadeIn()) + slideInVertically(folmeSpring(0.92f, 0.24f)) { -it },
+                    exit = fadeOut(GlassMotion.fadeOut()) + slideOutVertically(folmeSpring(0.95f, 0.20f)) { -it },
                     modifier = Modifier.widthIn(max = 580.dp).onSizeChanged { headerHeightPx = it.height },
                 ) {
                     GlassFloatingToolbar(
@@ -1023,8 +1077,8 @@ private fun ScreenOcrFullScreenOverlay(
                 Spacer(Modifier.height(48.dp))
                 AnimatedVisibility(
                     visible = panelExpanded && blocks.isNotEmpty(),
-                    enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
-                    exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
+                    enter = fadeIn(GlassMotion.fadeIn()) + slideInVertically(folmeSpring(0.92f, 0.24f)) { it },
+                    exit = fadeOut(GlassMotion.fadeOut()) + slideOutVertically(folmeSpring(0.95f, 0.20f)) { it },
                     modifier = Modifier.weight(1f, fill = false).widthIn(max = 580.dp)
                         .onSizeChanged { dockHeightPx = it.height },
                 ) {
@@ -1032,8 +1086,8 @@ private fun ScreenOcrFullScreenOverlay(
                         AnimatedVisibility(
                             visible = showInlineJieba || showEngineRow,
                             modifier = if (pinActions) Modifier.weight(1f, fill = false) else Modifier,
-                            enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
-                            exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
+                            enter = expandVertically(folmeSpring(0.92f, 0.24f), expandFrom = Alignment.Bottom) + fadeIn(GlassMotion.fadeIn()),
+                            exit = shrinkVertically(folmeSpring(0.95f, 0.20f), shrinkTowards = Alignment.Bottom) + fadeOut(GlassMotion.fadeOut()),
                         ) {
                             FloatingResultPanel(backdrop) {
                                 Column(
@@ -1170,25 +1224,43 @@ private fun ScreenOcrFullScreenOverlay(
                 }
             }
 
-            // === COMPACT DRAGGABLE FLOATING OCR ORB (SHOWN ONLY WHEN COLLAPSED) ===
-            if (!panelExpanded && (bmp != null || blocks.isNotEmpty())) {
-                BoxWithConstraints(modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
-                    val density = LocalDensity.current
-                    val maxX = with(density) { (maxWidth - 52.dp).toPx().coerceAtLeast(0f) }
-                    val maxY = with(density) { (maxHeight - 52.dp).toPx().coerceAtLeast(0f) }
-                    fun position(offset: Float, limit: Float) = if (offset < 0f) limit else offset.coerceAtMost(limit)
+            // === COMPACT DRAGGABLE FLOATING OCR ORB (WITH EDGE SNAP SPRING) ===
+            BoxWithConstraints(modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
+                val density = LocalDensity.current
+                val maxX = with(density) { (maxWidth - 52.dp).toPx().coerceAtLeast(0f) }
+                val maxY = with(density) { (maxHeight - 52.dp).toPx().coerceAtLeast(0f) }
+                fun resolvedPos(offset: Float, limit: Float) = if (offset < 0f) limit else offset.coerceIn(0f, limit)
 
+                AnimatedVisibility(
+                    visible = !panelExpanded && (bmp != null || blocks.isNotEmpty()),
+                    enter = fadeIn(GlassMotion.fadeIn()) + scaleIn(folmeSpring(0.86f, 0.24f), initialScale = 0.72f),
+                    exit = fadeOut(GlassMotion.fadeOut()) + scaleOut(folmeSpring(0.95f, 0.18f), targetScale = 0.75f),
+                    modifier = Modifier
+                        .graphicsLayer {
+                            translationX = resolvedPos(fabOffsetX.value, maxX)
+                            translationY = resolvedPos(fabOffsetY.value, maxY)
+                        },
+                ) {
                     Box(
                         modifier = Modifier
-                            .offset {
-                                IntOffset(position(fabOffsetX, maxX).roundToInt(), position(fabOffsetY, maxY).roundToInt())
-                            }
                             .size(52.dp)
                             .pointerInput(maxX, maxY) {
-                                detectDragGestures { change, dragAmount ->
+                                detectDragGestures(
+                                    onDragEnd = {
+                                        val curX = resolvedPos(fabOffsetX.value, maxX)
+                                        val snapX = if (curX < maxX * 0.5f) 0f else maxX
+                                        fabScope.launch {
+                                            fabOffsetX.animateTo(snapX, folmeSpring(damping = 0.84f, response = 0.26f))
+                                        }
+                                    },
+                                ) { change, dragAmount ->
                                     change.consume()
-                                    fabOffsetX = (position(fabOffsetX, maxX) + dragAmount.x).coerceIn(0f, maxX)
-                                    fabOffsetY = (position(fabOffsetY, maxY) + dragAmount.y).coerceIn(0f, maxY)
+                                    val nextX = (resolvedPos(fabOffsetX.value, maxX) + dragAmount.x).coerceIn(0f, maxX)
+                                    val nextY = (resolvedPos(fabOffsetY.value, maxY) + dragAmount.y).coerceIn(0f, maxY)
+                                    fabScope.launch {
+                                        fabOffsetX.snapTo(nextX)
+                                        fabOffsetY.snapTo(nextY)
+                                    }
                                 }
                             },
                     ) {
@@ -1277,8 +1349,48 @@ private suspend fun loadBitmapFromUri(context: android.content.Context, uri: Uri
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        context.contentResolver.openInputStream(uri)?.use {
+        val decoded = context.contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, decodeOpts)
+        } ?: return@withContext null
+
+        val mime = opts.outMimeType.orEmpty().lowercase()
+        if (mime == "image/jpeg" || mime == "image/heif" || mime == "image/heic" || mime == "image/webp") {
+            val orientation = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    ExifInterface(stream).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL,
+                    )
+                } ?: ExifInterface.ORIENTATION_NORMAL
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            applyExifOrientation(decoded, orientation)
+        } else {
+            decoded
         }
     }.getOrNull()
+}
+
+private fun applyExifOrientation(src: Bitmap, orientation: Int): Bitmap {
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.postRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.postRotate(270f)
+            matrix.postScale(-1f, 1f)
+        }
+        else -> return src
+    }
+    return runCatching {
+        val transformed = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+        if (transformed !== src) src.recycle()
+        transformed
+    }.getOrDefault(src)
 }

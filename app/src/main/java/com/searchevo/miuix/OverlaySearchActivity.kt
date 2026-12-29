@@ -14,36 +14,36 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.rememberTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.captionBar
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -108,7 +109,7 @@ import com.searchevo.miuix.data.SuggestionSourceOption
 import com.searchevo.miuix.data.SystemSettingItem
 import com.searchevo.miuix.data.orderedEnabledSearchSections
 import com.searchevo.miuix.data.sortedEngines
-import com.searchevo.miuix.ui.shortcutLaunchFailureMessage
+import com.searchevo.miuix.ui.resolveFeedback
 import com.searchevo.miuix.ui.HyperGlassHelper
 import com.searchevo.miuix.ui.SearchAppMenu
 import com.searchevo.miuix.ui.SearchAppMenuState
@@ -137,6 +138,7 @@ import com.searchevo.miuix.ui.theme.SearchEvoTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SnackbarHost
@@ -145,6 +147,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassCard
 import top.yukonga.miuix.kmp.glass.GlassFloatingToolbar
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.utils.overScrollHorizontal
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
@@ -279,9 +282,18 @@ class OverlaySearchActivity : ComponentActivity() {
                 val menu = remember { SearchAppMenuState() }
                 val notices = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
+                fun showNotice(message: String) {
+                    scope.launch {
+                        notices.newestSnackbarData()?.dismiss()
+                        notices.showSnackbar(message)
+                    }
+                }
+                fun finishOrNotice(opened: Boolean, error: String) {
+                    if (opened) finish() else showNotice(error)
+                }
                 fun dialPhone(number: String) {
                     if (viewModel.repository.dialPhone(number)) finish()
-                    else scope.launch { notices.showSnackbar(getString(R.string.dial_unavailable)) }
+                    else showNotice(getString(R.string.dial_unavailable))
                 }
                 OverlayQuickSearchPanel(
                     state = state,
@@ -295,12 +307,13 @@ class OverlaySearchActivity : ComponentActivity() {
                             settings = settings,
                             backdrop = backdrop,
                             onLaunchShortcut = launchShortcut,
-                            onShowNotice = { message -> scope.launch { notices.showSnackbar(message) } },
+                            onShowNotice = ::showNotice,
                             onExternalLaunch = ::finish,
                         )
                     },
                     queryField = viewModel.queryField,
                     bgBitmap = bgBitmap,
+                    enableGlassBlur = settings.enableGlassBlur,
                     searchHistory = settings.searchHistory,
                     orderedSections = orderedSections,
                     enableClipboardHint = settings.enableClipboardHint,
@@ -329,70 +342,55 @@ class OverlaySearchActivity : ComponentActivity() {
                                 if (result is ShortcutLaunchResult.Launched) {
                                     SearchEvoApp.instance.settingsStore.recordShortcutUse(sc.id)
                                 }
-                                val customToast = when (result) {
-                                    is ShortcutLaunchResult.Launched -> result.toastMessage
-                                    is ShortcutLaunchResult.Failed -> result.toastMessage
-                                }
-                                val toastLong = when (result) {
-                                    is ShortcutLaunchResult.Launched -> result.toastLong
-                                    is ShortcutLaunchResult.Failed -> result.toastLong
-                                }
-                                val msg = when {
-                                    customToast != null -> customToast.ifEmpty { null }
-                                    result is ShortcutLaunchResult.Launched -> "已执行「${sc.name}」"
-                                    result is ShortcutLaunchResult.Failed -> shortcutLaunchFailureMessage(result.reason)
-                                    else -> null
-                                }
-                                if (msg != null) {
-                                    val duration = if (toastLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                                val feedback = result.resolveFeedback(label = sc.name, isShell = true)
+                                if (feedback != null) {
+                                    val duration = if (feedback.isLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
                                     android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                        Toast.makeText(appContext, msg, duration).show()
+                                        Toast.makeText(appContext, feedback.message, duration).show()
                                     }
                                 }
                             }
                             finish()
                         } else {
                             viewModel.launchShortcutAsync(sc) { result ->
+                                val feedback = result.resolveFeedback(label = sc.name, isShell = false)
                                 when (result) {
                                     is ShortcutLaunchResult.Launched -> {
-                                        if (result.unfrozenPackage != null) {
-                                            Toast.makeText(this, "已解冻并启动「${sc.name}」", Toast.LENGTH_SHORT).show()
+                                        if (feedback != null) {
+                                            val duration = if (feedback.isLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                                            Toast.makeText(this, feedback.message, duration).show()
                                         }
                                         finish()
                                     }
-                                    is ShortcutLaunchResult.Failed -> Toast.makeText(
-                                        this,
-                                        shortcutLaunchFailureMessage(result.reason),
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
+                                    is ShortcutLaunchResult.Failed -> {
+                                        if (feedback != null) showNotice(feedback.message)
+                                    }
                                 }
                             }
                         }
                     },
                     onOpenUrl = { url ->
-                        if (viewModel.repository.openUrl(url, settings.useCustomTabs)) finish()
-                        else scope.launch { notices.showSnackbar(getString(R.string.open_url_failed)) }
+                        finishOrNotice(viewModel.repository.openUrl(url, settings.useCustomTabs), getString(R.string.open_url_failed))
                     },
-                    onLaunchCopyDirect = { match -> finishOnOpen(viewModel.launchCopyDirect(match), "无法打开「${match.appName}」") },
+                    onLaunchCopyDirect = { match -> finishOrNotice(viewModel.launchCopyDirect(match), "无法打开「${match.appName}」") },
                     onSearchEngine = { engine, query ->
                         lifecycleScope.launch {
                             val effectiveQuery = query.trim().ifEmpty { viewModel.repository.readClipboardText() }
                             if (effectiveQuery.isBlank()) {
-                                Toast.makeText(this@OverlaySearchActivity, "剪贴板为空", Toast.LENGTH_SHORT).show()
+                                showNotice("剪贴板为空")
                             } else {
-                                finishOnOpen(
+                                finishOrNotice(
                                     viewModel.repository.searchWithEngine(engine, effectiveQuery),
                                     "无法打开「${engine.name}」",
                                 )
                             }
                         }
                     },
-                    onOpenSystemSetting = { finishOnOpen(viewModel.openSystemSetting(it), "此设备不支持此设置入口") },
-                    onOpenLocalFile = { finishOnOpen(viewModel.openLocalFile(it), "无法打开文件") },
+                    onOpenSystemSetting = { finishOrNotice(viewModel.openSystemSetting(it), "此设备不支持此设置入口") },
+                    onOpenLocalFile = { finishOrNotice(viewModel.openLocalFile(it), "无法打开文件") },
                     onDialPhone = ::dialPhone,
                     onComposeSms = { phone ->
-                        if (viewModel.repository.composeSms(phone)) finish()
-                        else scope.launch { notices.showSnackbar(getString(R.string.sms_unavailable)) }
+                        finishOrNotice(viewModel.repository.composeSms(phone), getString(R.string.sms_unavailable))
                     },
                     onDialContact = { c ->
                         viewModel.recordContactUse(c.id)
@@ -401,11 +399,11 @@ class OverlaySearchActivity : ComponentActivity() {
                     onCopyContact = { c ->
                         viewModel.recordContactUse(c.id)
                         viewModel.repository.copyToClipboard(c.name, c.phone.ifBlank { c.name })
-                        Toast.makeText(this, "已复制：${c.name}", Toast.LENGTH_SHORT).show()
+                        showNotice("已复制：${c.name}")
                     },
                     onCopy = { label, text ->
                         viewModel.repository.copyToClipboard(label, text)
-                        Toast.makeText(this, "已复制：$label", Toast.LENGTH_SHORT).show()
+                        showNotice("已复制：$label")
                     },
                     onOpenQr = {
                         viewModel.launchScanner()
@@ -424,10 +422,6 @@ class OverlaySearchActivity : ComponentActivity() {
                 )
             }
         }
-    }
-
-    private fun finishOnOpen(opened: Boolean, error: String) {
-        if (opened) finish() else Toast.makeText(this, error, Toast.LENGTH_SHORT).show()
     }
 
     override fun finish() {
@@ -452,6 +446,7 @@ private fun OverlayQuickSearchPanel(
     state: SearchUiState,
     queryField: TextFieldState,
     bgBitmap: Bitmap?,
+    enableGlassBlur: Boolean,
     searchHistory: List<String>,
     orderedSections: List<SearchSectionType>,
     enableClipboardHint: Boolean,
@@ -488,15 +483,19 @@ private fun OverlayQuickSearchPanel(
     BackHandler(enabled = menu.selected == null, onBack = onDismiss)
 
     // Keep the glass scene, scrim and results mounted until the same transition settles.
+    // Hold State<Float> without `by` so 120Hz frames update graphicsLayer only (0 recompositions).
     val motion = rememberTransition(visibility, label = "quickSearch")
-    val opacity by motion.animateFloat(
+    val opacityState = motion.animateFloat(
         transitionSpec = { if (targetState) GlassMotion.fadeIn() else GlassMotion.fadeOut() },
         label = "quickSearchOpacity",
     ) { if (it) 1f else 0f }
-    val offset by motion.animateFloat(
-        transitionSpec = { if (targetState) GlassMotion.popupEnter() else GlassMotion.popupExit() },
-        label = "quickSearchOffset",
-    ) { if (it) 0f else 0.2f }
+    val enterProgressState = motion.animateFloat(
+        transitionSpec = {
+            if (targetState) folmeSpring(damping = 0.90f, response = 0.26f)
+            else folmeSpring(damping = 0.98f, response = 0.18f)
+        },
+        label = "quickSearchProgress",
+    ) { if (it) 1f else 0f }
     if (!showing && visibility.isIdle) {
         LaunchedEffect(visibility) {
             if (!visibility.targetState) onDismissFinished()
@@ -506,6 +505,7 @@ private fun OverlayQuickSearchPanel(
     // Don't let the panel follow the keyboard all the way down as it retracts.
     val ime = WindowInsets.ime
     val density = LocalDensity.current
+    val enterShiftPx = with(density) { 18.dp.toPx() }
     val keyboardInsets = remember(showing, ime, density) {
         if (showing) ime else WindowInsets(bottom = ime.getBottom(density))
     }
@@ -540,7 +540,7 @@ private fun OverlayQuickSearchPanel(
     val listState = rememberLazyListState()
     LaunchedEffect(state.query) { listState.requestScrollToItem(0) }
     val listCanScrollForward by remember { derivedStateOf { listState.canScrollForward } }
-    val topFadeStrength by animateFloatAsState(
+    val topFadeStrengthState = animateFloatAsState(
         targetValue = if (listCanScrollForward) 1f else 0f,
         animationSpec = tween(160),
         label = "topEdgeFade",
@@ -557,22 +557,27 @@ private fun OverlayQuickSearchPanel(
 
     val hasQuery = state.query.isNotBlank()
     val defaultEngine = enabledEngines.firstOrNull()
-    val combinedSuggestions = if (hasQuery && taggedEngine == null && tagHints.isEmpty() && !state.isUrlQuery) {
-        val hist = searchHistory.filter { it.contains(state.query.trim(), ignoreCase = true) && it != state.query.trim() }
-        (hist + webSuggestions).distinct().take(5)
-    } else {
-        emptyList()
+    val combinedSuggestions = remember(hasQuery, taggedEngine, tagHints, state.isUrlQuery, state.query, searchHistory, webSuggestions) {
+        if (hasQuery && taggedEngine == null && tagHints.isEmpty() && !state.isUrlQuery) {
+            val trimmed = state.query.trim()
+            val hist = searchHistory.filter { it.contains(trimmed, ignoreCase = true) && it != trimmed }
+            (hist + webSuggestions).distinct().take(5)
+        } else {
+            emptyList()
+        }
     }
 
-    val firstMatch = if (!hasQuery) null else orderedSections.firstOrNull { sec ->
-        when (sec) {
-            SearchSectionType.APPS -> state.apps.isNotEmpty()
-            SearchSectionType.SHORTCUTS -> state.shortcuts.isNotEmpty()
-            SearchSectionType.BROWSER -> state.browserEntries.isNotEmpty()
-            SearchSectionType.CONTACTS -> state.contacts.isNotEmpty()
-            SearchSectionType.SMS -> state.smsList.isNotEmpty()
-            SearchSectionType.SETTINGS -> state.systemSettings.isNotEmpty()
-            SearchSectionType.FILES -> state.localFiles.isNotEmpty()
+    val firstMatch = remember(hasQuery, orderedSections, state) {
+        if (!hasQuery) null else orderedSections.firstOrNull { sec ->
+            when (sec) {
+                SearchSectionType.APPS -> state.apps.isNotEmpty()
+                SearchSectionType.SHORTCUTS -> state.shortcuts.isNotEmpty()
+                SearchSectionType.BROWSER -> state.browserEntries.isNotEmpty()
+                SearchSectionType.CONTACTS -> state.contacts.isNotEmpty()
+                SearchSectionType.SMS -> state.smsList.isNotEmpty()
+                SearchSectionType.SETTINGS -> state.systemSettings.isNotEmpty()
+                SearchSectionType.FILES -> state.localFiles.isNotEmpty()
+            }
         }
     }
     // Index 0 is next to the fixed engine bar. Don't let LazyColumn anchor on the previous
@@ -603,10 +608,11 @@ private fun OverlayQuickSearchPanel(
         )
     }
 
+    val panelItemModifier = Modifier
     FloatingOverlayScene(enabled = bgBitmap != null) { backdrop ->
         OverlayPanelHost(
             modifier = Modifier.fillMaxSize()
-                .graphicsLayer { alpha = opacity }
+                .graphicsLayer { alpha = opacityState.value }
                 .onPreviewKeyEvent {
                     when {
                         !visibility.targetState -> true
@@ -623,7 +629,8 @@ private fun OverlayQuickSearchPanel(
                     }
                 },
             menuActive = menu.selected != null || !showing,
-            recordPanel = backdrop != null,
+            // Record the panel backdrop only while the app action sheet is alive (saves a full-screen FBO during search).
+            recordPanel = enableGlassBlur && isRuntimeShaderSupported() && menu.selected != null,
             notices = notices,
             menu = { page -> appMenu(page, onLaunchShortcut) },
         ) {
@@ -656,13 +663,25 @@ private fun OverlayQuickSearchPanel(
                     .fillMaxSize()
                     .background(scrimBrush)
                     .pointerInput(onDismiss) { detectTapGestures { onDismiss() } }
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .windowInsetsPadding(keyboardInsets)
+                    .windowInsetsPadding(
+                        WindowInsets.systemBars
+                            .union(WindowInsets.displayCutout)
+                            .union(WindowInsets.captionBar)
+                            .union(keyboardInsets),
+                    )
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                Box(Modifier.graphicsLayer { translationY = size.height * offset }) {
+                Box(
+                    Modifier.graphicsLayer {
+                        val p = enterProgressState.value
+                        transformOrigin = TransformOrigin(0.5f, 1f)
+                        val s = 0.95f + 0.05f * p
+                        scaleX = s
+                        scaleY = s
+                        translationY = (1f - p) * enterShiftPx
+                    },
+                ) {
                     Column(
                         modifier = Modifier.widthIn(max = 620.dp).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -677,10 +696,7 @@ private fun OverlayQuickSearchPanel(
                                             .weight(1f, fill = false)
                                             .animateContentSize(
                                                 alignment = Alignment.BottomCenter,
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                                    stiffness = Spring.StiffnessMediumLow,
-                                                ),
+                                                animationSpec = folmeSpring(damping = 0.94f, response = 0.24f),
                                             ),
                                     ) {
                                         if (hasListItems) {
@@ -695,17 +711,18 @@ private fun OverlayQuickSearchPanel(
                                                     .scrollEndHaptic()
                                                     .overScrollVertical()
                                                     .graphicsLayer {
-                                                        compositingStrategy = if (topFadeStrength > 0.005f) {
+                                                        compositingStrategy = if (topFadeStrengthState.value > 0.005f) {
                                                             CompositingStrategy.Offscreen
                                                         } else CompositingStrategy.Auto
                                                     }
                                                     .drawWithContent {
                                                         drawContent()
-                                                        if (topFadeStrength > 0.005f && size.height > 1f) {
+                                                        val fade = topFadeStrengthState.value
+                                                        if (fade > 0.005f && size.height > 1f) {
                                                             val stop = (30.dp.toPx() / size.height).coerceIn(0.01f, 0.22f)
                                                             drawRect(
                                                                 brush = Brush.verticalGradient(
-                                                                    0f to Color.Black.copy(alpha = 1f - topFadeStrength),
+                                                                    0f to Color.Black.copy(alpha = 1f - fade),
                                                                     stop to Color.Black,
                                                                     1f to Color.Black,
                                                                 ),
@@ -717,9 +734,13 @@ private fun OverlayQuickSearchPanel(
                                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
                                                 if (taggedEngine != null) {
-                                                    item(key = "ov_tagged") {
+                                                    item(key = "ov_tagged", contentType = "tagged") {
                                                         val (engine, query) = taggedEngine
-                                                        GlassCard(Modifier.fillMaxWidth()) {
+                                                        GlassCard(
+                                                            panelItemModifier
+                                                                .fillMaxWidth()
+                                                                .animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                        ) {
                                                             TaggedEngineResultRow(
                                                                 engine = engine,
                                                                 query = query,
@@ -730,15 +751,23 @@ private fun OverlayQuickSearchPanel(
                                                         }
                                                     }
                                                 } else if (tagHints.isNotEmpty()) {
-                                                    item(key = "ov_tag_hints") {
-                                                        EngineTagHintsRow(tagHints, onSelect = { onQueryChange("-${it.tag} ") })
+                                                    item(key = "ov_tag_hints", contentType = "tag_hints") {
+                                                        EngineTagHintsRow(
+                                                            tagHints,
+                                                            onSelect = { onQueryChange("-${it.tag} ") },
+                                                            modifier = Modifier.animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                        )
                                                     }
                                                 }
 
                                                 // Instant Calculator
                                                 if (state.calcResult != null) {
-                                                    item(key = "ov_calc") {
-                                                        GlassCard(Modifier.fillMaxWidth()) {
+                                                    item(key = "ov_calc", contentType = "calc") {
+                                                        GlassCard(
+                                                            Modifier
+                                                                .fillMaxWidth()
+                                                                .animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                        ) {
                                                             Row(
                                                                 modifier = Modifier
                                                                     .fillMaxWidth()
@@ -761,8 +790,12 @@ private fun OverlayQuickSearchPanel(
 
                                                 // Direct URL
                                                 if (state.isUrlQuery && hasQuery) {
-                                                    item(key = "ov_url") {
-                                                        GlassCard(Modifier.fillMaxWidth()) {
+                                                    item(key = "ov_url", contentType = "url") {
+                                                        GlassCard(
+                                                            Modifier
+                                                                .fillMaxWidth()
+                                                                .animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                        ) {
                                                             Row(
                                                                 modifier = Modifier
                                                                     .fillMaxWidth()
@@ -797,8 +830,12 @@ private fun OverlayQuickSearchPanel(
                                                     for (section in orderedSections) {
                                                         when (section) {
                                                             SearchSectionType.APPS -> if (state.apps.isNotEmpty()) {
-                                                                item(key = "ov_apps") {
-                                                                    GlassCard(Modifier.fillMaxWidth()) {
+                                                                item(key = "ov_apps", contentType = "apps") {
+                                                                    GlassCard(
+                                                                        Modifier
+                                                                            .fillMaxWidth()
+                                                                            .animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                                    ) {
                                                                         val appsToShow = state.apps.take(8)
                                                                         if (appsToShow.size <= 5) {
                                                                             Row(
@@ -835,8 +872,12 @@ private fun OverlayQuickSearchPanel(
                                                             }
 
                                                             SearchSectionType.SETTINGS -> if (state.systemSettings.isNotEmpty()) {
-                                                                item(key = "ov_settings") {
-                                                                    GlassCard(Modifier.fillMaxWidth()) {
+                                                                item(key = "ov_settings", contentType = "settings") {
+                                                                    GlassCard(
+                                                                        Modifier
+                                                                            .fillMaxWidth()
+                                                                            .animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                                    ) {
                                                                         Column(modifier = Modifier.padding(vertical = 3.dp)) {
                                                                             state.systemSettings.take(3).forEach { item ->
                                                                                 SystemSettingResultRow(item, { onOpenSystemSetting(item) }, fgPrimary, fgSecondary)
@@ -847,8 +888,12 @@ private fun OverlayQuickSearchPanel(
                                                             }
 
                                                             SearchSectionType.FILES -> if (state.localFiles.isNotEmpty()) {
-                                                                item(key = "ov_files") {
-                                                                    GlassCard(Modifier.fillMaxWidth()) {
+                                                                item(key = "ov_files", contentType = "files") {
+                                                                    GlassCard(
+                                                                        Modifier
+                                                                            .fillMaxWidth()
+                                                                            .animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                                    ) {
                                                                         Column(modifier = Modifier.padding(vertical = 3.dp)) {
                                                                             state.localFiles.take(3).forEach { item ->
                                                                                 LocalFileResultRow(item, { onOpenLocalFile(item) }, fgPrimary, fgSecondary)
@@ -859,15 +904,19 @@ private fun OverlayQuickSearchPanel(
                                                             }
 
                                                             SearchSectionType.SHORTCUTS -> if (state.shortcuts.isNotEmpty()) {
-                                                                item(key = "ov_shortcuts") {
+                                                                item(key = "ov_shortcuts", contentType = "shortcuts") {
                                                                     val shortcutRowState = rememberLazyListState()
                                                                     val shortcutCanScroll by remember { derivedStateOf { shortcutRowState.canScrollForward } }
-                                                                    val rightFadeStrength by animateFloatAsState(
+                                                                    val rightFadeStrengthState = animateFloatAsState(
                                                                         targetValue = if (shortcutCanScroll) 1f else 0f,
                                                                         animationSpec = tween(140),
                                                                         label = "shortcutRightFade",
                                                                     )
-                                                                    GlassCard(Modifier.fillMaxWidth()) {
+                                                                    GlassCard(
+                                                                        Modifier
+                                                                            .fillMaxWidth()
+                                                                            .animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                                    ) {
                                                                         LazyRow(
                                                                             state = shortcutRowState,
                                                                             overscrollEffect = null,
@@ -876,19 +925,20 @@ private fun OverlayQuickSearchPanel(
                                                                             modifier = Modifier.overScrollHorizontal()
                                                                                 .fillMaxWidth()
                                                                                 .graphicsLayer {
-                                                                                    compositingStrategy = if (rightFadeStrength > 0.005f) {
+                                                                                    compositingStrategy = if (rightFadeStrengthState.value > 0.005f) {
                                                                                         CompositingStrategy.Offscreen
                                                                                     } else CompositingStrategy.Auto
                                                                                 }
                                                                                 .drawWithContent {
                                                                                     drawContent()
-                                                                                    if (rightFadeStrength > 0.005f && size.width > 1f) {
+                                                                                    val fade = rightFadeStrengthState.value
+                                                                                    if (fade > 0.005f && size.width > 1f) {
                                                                                         val start = (1f - 26.dp.toPx() / size.width).coerceIn(0.75f, 0.99f)
                                                                                         drawRect(
                                                                                             brush = Brush.horizontalGradient(
                                                                                                 0f to Color.Black,
                                                                                                 start to Color.Black,
-                                                                                                1f to Color.Black.copy(alpha = 1f - rightFadeStrength),
+                                                                                                1f to Color.Black.copy(alpha = 1f - fade),
                                                                                             ),
                                                                                             blendMode = BlendMode.DstIn,
                                                                                         )
@@ -924,8 +974,12 @@ private fun OverlayQuickSearchPanel(
                                                             }
 
                                                             SearchSectionType.BROWSER -> if (state.browserEntries.isNotEmpty()) {
-                                                                item(key = "ov_browser") {
-                                                                    GlassCard(Modifier.fillMaxWidth()) {
+                                                                item(key = "ov_browser", contentType = "browser") {
+                                                                    GlassCard(
+                                                                        Modifier
+                                                                            .fillMaxWidth()
+                                                                            .animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                                    ) {
                                                                         Column(modifier = Modifier.padding(vertical = 3.dp)) {
                                                                             state.browserEntries.take(4).forEach { entry ->
                                                                                 BrowserEntryResultRow(
@@ -944,8 +998,12 @@ private fun OverlayQuickSearchPanel(
                                                             }
 
                                                             SearchSectionType.CONTACTS -> if (state.contacts.isNotEmpty()) {
-                                                                item(key = "ov_contacts") {
-                                                                    GlassCard(Modifier.fillMaxWidth()) {
+                                                                item(key = "ov_contacts", contentType = "contacts") {
+                                                                    GlassCard(
+                                                                        Modifier
+                                                                            .fillMaxWidth()
+                                                                            .animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                                    ) {
                                                                         Column(modifier = Modifier.padding(vertical = 3.dp)) {
                                                                             state.contacts.take(3).forEach { c ->
                                                                                 ContactResultRow(
@@ -966,8 +1024,12 @@ private fun OverlayQuickSearchPanel(
                                                             }
 
                                                             SearchSectionType.SMS -> if (state.smsList.isNotEmpty()) {
-                                                                item(key = "ov_sms") {
-                                                                    GlassCard(Modifier.fillMaxWidth()) {
+                                                                item(key = "ov_sms", contentType = "sms") {
+                                                                    GlassCard(
+                                                                        Modifier
+                                                                            .fillMaxWidth()
+                                                                            .animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                                    ) {
                                                                         Column(modifier = Modifier.padding(vertical = 3.dp)) {
                                                                             state.smsList.take(3).forEach { sms ->
                                                                                 Row(
@@ -1026,8 +1088,12 @@ private fun OverlayQuickSearchPanel(
 
                                                 // Live Search Suggestions
                                                 if (combinedSuggestions.isNotEmpty()) {
-                                                    item(key = "ov_suggestions") {
-                                                        GlassCard(Modifier.fillMaxWidth()) {
+                                                    item(key = "ov_suggestions", contentType = "suggestions") {
+                                                        GlassCard(
+                                                            Modifier
+                                                                .fillMaxWidth()
+                                                                .animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                        ) {
                                                             Column(modifier = Modifier.padding(vertical = 3.dp)) {
                                                                 combinedSuggestions.forEach { sug ->
                                                                     Row(
@@ -1062,8 +1128,12 @@ private fun OverlayQuickSearchPanel(
 
                                                 // Idle Compact Clipboard Strip
                                                 if (idleClip != null) {
-                                                    item(key = "ov_clip") {
-                                                        GlassCard(Modifier.fillMaxWidth()) {
+                                                    item(key = "ov_clip", contentType = "clip") {
+                                                        GlassCard(
+                                                            Modifier
+                                                                .fillMaxWidth()
+                                                                .animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                        ) {
                                                             Row(
                                                                 modifier = Modifier
                                                                     .fillMaxWidth()
@@ -1082,9 +1152,13 @@ private fun OverlayQuickSearchPanel(
 
                                                 // Idle Frequent Apps (5-icon grid)
                                                 if (hasIdleApps) {
-                                                    item(key = "ov_idle_apps") {
+                                                    item(key = "ov_idle_apps", contentType = "idle_apps") {
                                                         val topFive = state.apps.take(5)
-                                                        GlassCard(Modifier.fillMaxWidth()) {
+                                                        GlassCard(
+                                                            Modifier
+                                                                .fillMaxWidth()
+                                                                .animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.24f), GlassMotion.fadeOut()),
+                                                        ) {
                                                             Row(
                                                                 modifier = Modifier
                                                                     .fillMaxWidth()

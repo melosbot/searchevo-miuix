@@ -27,6 +27,10 @@ internal object LucideIconsCatalog {
 
     fun peekCached(): List<LucideIconEntry>? = cached
 
+    fun trimMemory() {
+        cached = null
+    }
+
     suspend fun load(context: Context): List<LucideIconEntry> {
         cached?.let { return it }
         return withContext(Dispatchers.IO) {

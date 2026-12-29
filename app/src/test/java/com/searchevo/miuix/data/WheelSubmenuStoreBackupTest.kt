@@ -81,7 +81,8 @@ class WheelSubmenuStoreBackupTest {
         slots.drop(8).forEach { store.addWheelSlot(it) }
         val expected = slots.take(12).map { it.packageName }
         assertEquals(expected, store.settingsFlow.first().wheelSlots.map { it.packageName })
-        store.reorderWheelSlots(11, 0)
+        val currentSlots = store.settingsFlow.first().wheelSlots
+        store.setWheelSlotsOrder(listOf(currentSlots.last()) + currentSlots.dropLast(1))
         val reordered = store.settingsFlow.first()
         assertEquals(expected.last(), reordered.wheelSlots.first().packageName)
 
@@ -114,7 +115,7 @@ class WheelSubmenuStoreBackupTest {
 
         val firstId = afterAdd.children[0].id
         val secondId = afterAdd.children[1].id
-        store.reorderWheelChildren("p1", 0, 1)
+        store.setWheelChildrenOrder("p1", listOf(afterAdd.children[1], afterAdd.children[0]))
         val afterReorder = store.settingsFlow.first().wheelSlots.single()
         assertEquals(listOf(secondId, firstId), afterReorder.children.map { it.id })
 

@@ -15,32 +15,30 @@ import kotlin.math.ln
  */
 class JiebaSegmenter(private val context: Context) {
 
+    private class DictSnapshot(
+        val prefixDict: Map<String, Int>,
+        val logTotal: Double,
+    )
+
     private val mutex = Mutex()
 
-    // word -> frequency (0 indicates prefix-only entry); lazily allocated and trimmable on background
     @Volatile
-    private var prefixDict: Map<String, Int> = emptyMap()
-    @Volatile
-    private var totalFreq: Double = 1.0
-    @Volatile
-    private var loaded: Boolean = false
+    private var snapshot: DictSnapshot? = null
 
     fun trimMemory() {
-        prefixDict = emptyMap()
-        totalFreq = 1.0
-        loaded = false
+        snapshot = null
     }
 
-    suspend fun ensureLoaded() {
-        if (loaded) return
-        mutex.withLock {
-            if (loaded) return
+    suspend fun ensureLoaded(): Boolean {
+        if (snapshot != null) return true
+        return mutex.withLock {
+            if (snapshot != null) return@withLock true
             withContext(Dispatchers.IO) {
                 var sum = 0L
                 var wordCount = 0
                 val maxWords = 60_000
                 val localDict = HashMap<String, Int>(65536)
-                runCatching {
+                val ok = runCatching {
                     context.assets.open("jieba_dict.txt").use { input ->
                         BufferedReader(InputStreamReader(input, Charsets.UTF_8), 32768).useLines { lines ->
                             for (line in lines) {
@@ -67,10 +65,13 @@ class JiebaSegmenter(private val context: Context) {
                             }
                         }
                     }
+                }.isSuccess
+                if (ok && wordCount > 0) {
+                    snapshot = DictSnapshot(localDict, ln(sum.coerceAtLeast(1L).toDouble()))
+                    true
+                } else {
+                    false
                 }
-                prefixDict = localDict
-                totalFreq = sum.coerceAtLeast(1L).toDouble()
-                loaded = true
             }
         }
     }
@@ -81,8 +82,9 @@ class JiebaSegmenter(private val context: Context) {
             return segmentSingleChar(text)
         }
         ensureLoaded()
+        val activeSnapshot = snapshot
         return withContext(Dispatchers.Default) {
-            segmentDag(text)
+            segmentDag(text, activeSnapshot)
         }
     }
 
@@ -101,13 +103,17 @@ class JiebaSegmenter(private val context: Context) {
         return result
     }
 
-    private fun segmentDag(text: String): List<String> {
+    private fun segmentDag(text: String, activeSnapshot: DictSnapshot?): List<String> {
         val blocks = splitIntoBlocks(text)
         val output = ArrayList<String>()
         for (block in blocks) {
             if (block.isBlank()) continue
             if (isHanBlock(block)) {
-                output.addAll(cutChineseDag(block))
+                if (activeSnapshot != null) {
+                    output.addAll(cutChineseDag(block, activeSnapshot))
+                } else {
+                    output.addAll(segmentSingleChar(block))
+                }
             } else {
                 output.addAll(splitAsciiBlock(block))
             }
@@ -115,8 +121,9 @@ class JiebaSegmenter(private val context: Context) {
         return output
     }
 
-    private fun cutChineseDag(sentence: String): List<String> {
-        val dict = prefixDict
+    private fun cutChineseDag(sentence: String, activeSnapshot: DictSnapshot): List<String> {
+        val dict = activeSnapshot.prefixDict
+        val logTotal = activeSnapshot.logTotal
         val n = sentence.length
         val dag = Array(n) { ArrayList<Int>(4) }
         for (k in 0 until n) {
@@ -137,7 +144,6 @@ class JiebaSegmenter(private val context: Context) {
             }
         }
 
-        val logTotal = ln(totalFreq)
         val routeProb = DoubleArray(n + 1)
         val routeNext = IntArray(n)
         routeProb[n] = 0.0
@@ -184,15 +190,17 @@ class JiebaSegmenter(private val context: Context) {
         return result
     }
 
-    private fun splitAsciiBlock(block: String): List<String> {
-        val matches = Regex("""https?://\S+|[A-Za-z0-9._+-]+|\S""").findAll(block)
-        return matches.map { it.value }.filter { it.isNotBlank() }.toList()
-    }
+    private fun splitAsciiBlock(block: String): List<String> =
+        ASCII_TOKEN_REGEX.findAll(block).map { it.value }.filter { it.isNotBlank() }.toList()
 
     private fun isHanBlock(block: String): Boolean = block.isNotEmpty() && isHanChar(block[0])
 
     private fun isHanChar(ch: Char): Boolean {
         val code = ch.code
         return code in 0x4E00..0x9FFF || code in 0x3400..0x4DBF
+    }
+
+    private companion object {
+        val ASCII_TOKEN_REGEX = Regex("""https?://\S+|[A-Za-z0-9._+-]+|\S""")
     }
 }

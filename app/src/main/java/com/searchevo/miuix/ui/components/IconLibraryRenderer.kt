@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,11 +42,10 @@ import androidx.core.graphics.PathParser as AndroidPathParser
 import com.searchevo.miuix.data.IconStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.squircle.squircleClip
+import top.yukonga.miuix.kmp.symbol.Symbol
 import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
-import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.symbol.toImageVector
 
 /**
@@ -91,6 +92,12 @@ internal object IconLibraryRenderer {
                 end = Offset.Infinite,
             )
         }
+
+    fun trimMemory() {
+        composePathCache.evictAll()
+    }
+
+    fun peekComposePaths(id: String): List<androidx.compose.ui.graphics.Path>? = composePathCache.get(id)
 
     fun composePathsFor(entry: LucideIconEntry): List<androidx.compose.ui.graphics.Path> {
         composePathCache.get(entry.id)?.let { return it }
@@ -285,14 +292,10 @@ internal fun MiuixLibraryIconPreview(
 ) {
     IconBadgePreviewBox(style = style, size = size, modifier = modifier) { glyphSize, glyphColor ->
         val opticalSize = glyphSize * 1.08f
-        val painter = rememberSymbolPainter(
+        Symbol(
             symbol = entry.symbol,
-            weight = IconLibraryRenderer.MIUIX_LIBRARY_WEIGHT,
-            defaultSize = opticalSize,
-        )
-        Icon(
-            painter = painter,
             contentDescription = entry.label,
+            weight = IconLibraryRenderer.MIUIX_LIBRARY_WEIGHT,
             tint = glyphColor,
             modifier = Modifier.size(opticalSize),
         )
@@ -316,14 +319,10 @@ internal fun MiuixSymbolBadgeIcon(
             .background(brush),
         contentAlignment = Alignment.Center,
     ) {
-        val painter = rememberSymbolPainter(
+        Symbol(
             symbol = symbol,
-            weight = IconLibraryRenderer.MIUIX_LIBRARY_WEIGHT,
-            defaultSize = glyphSize,
-        )
-        Icon(
-            painter = painter,
             contentDescription = null,
+            weight = IconLibraryRenderer.MIUIX_LIBRARY_WEIGHT,
             tint = Color(style.glyphArgb),
             modifier = Modifier.size(glyphSize),
         )
@@ -377,18 +376,26 @@ internal fun LucideLibraryIconPreview(
     size: Dp = 42.dp,
     modifier: Modifier = Modifier,
 ) {
-    val paths = remember(entry.id) { IconLibraryRenderer.composePathsFor(entry) }
+    val cached = remember(entry.id) { IconLibraryRenderer.peekComposePaths(entry.id) }
+    val paths by produceState(initialValue = cached, key1 = entry.id) {
+        if (value == null) {
+            value = withContext(Dispatchers.Default) { IconLibraryRenderer.composePathsFor(entry) }
+        }
+    }
     IconBadgePreviewBox(style = style, size = size, modifier = modifier) { glyphSize, glyphColor ->
-        ComposeCanvas(modifier = Modifier.size(glyphSize)) {
-            val sx = this.size.width / 24f
-            val sy = this.size.height / 24f
-            scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero) {
-                for (path in paths) {
-                    drawPath(
-                        path = path,
-                        color = glyphColor,
-                        style = IconLibraryRenderer.lucideStroke,
-                    )
+        val ready = paths
+        if (ready != null) {
+            ComposeCanvas(modifier = Modifier.size(glyphSize)) {
+                val sx = this.size.width / 24f
+                val sy = this.size.height / 24f
+                scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero) {
+                    for (path in ready) {
+                        drawPath(
+                            path = path,
+                            color = glyphColor,
+                            style = IconLibraryRenderer.lucideStroke,
+                        )
+                    }
                 }
             }
         }

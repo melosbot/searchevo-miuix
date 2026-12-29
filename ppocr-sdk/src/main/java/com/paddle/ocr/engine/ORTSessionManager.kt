@@ -58,19 +58,13 @@ class ORTSessionManager(
         }
         try {
             val ortEnv = env ?: throw OCRError.ModelLoadFailed("OCR", Exception("Environment not initialized"))
-            val detBytes = readModelAsset(detAssetPath)
-            val recBytes = readModelAsset(recAssetPath)
+            detSession = createModelSession(ortEnv, detAssetPath, opts, "detection")
             try {
-                detSession = ortEnv.createSession(detBytes, opts)
-            } catch (t: Throwable) {
-                throw OCRError.ModelLoadFailed("detection", t)
-            }
-            try {
-                recSession = ortEnv.createSession(recBytes, opts)
+                recSession = createModelSession(ortEnv, recAssetPath, opts, "recognition")
             } catch (t: Throwable) {
                 detSession?.close()
                 detSession = null
-                throw OCRError.ModelLoadFailed("recognition", t)
+                throw t
             }
 
             detInputName = try {
@@ -97,12 +91,22 @@ class ORTSessionManager(
         return runSession(ortEnv, session, detInputName, input, shape, "detection")
     }
 
-    fun runRecognition(input: FloatArray, shape: LongArray): Pair<FloatArray, LongArray> {
+    fun <T> runRecognition(
+        input: FloatArray,
+        shape: LongArray,
+        consumer: (FloatBuffer, LongArray) -> T,
+    ): T {
         val session = recSession
             ?: throw OCRError.ModelLoadFailed("recognition", Exception("Session not initialized"))
         val ortEnv = env
             ?: throw OCRError.ModelLoadFailed("recognition", Exception("Environment not initialized"))
-        return runSession(ortEnv, session, recInputName, input, shape, "recognition")
+        return runSessionWithBuffer(ortEnv, session, recInputName, input, shape, "recognition", consumer)
+    }
+
+    fun runRecognition(input: FloatArray, shape: LongArray): Pair<FloatArray, LongArray> {
+        return runRecognition(input, shape) { buffer, outShape ->
+            Pair(copyFloatBuffer(buffer), outShape)
+        }
     }
 
     fun release() {
@@ -119,16 +123,33 @@ class ORTSessionManager(
         }
     }
 
-    private fun readModelAsset(assetPath: String): ByteArray {
-        return try {
-            val file = File(assetPath)
-            if (file.isAbsolute && file.exists() && file.isFile) {
-                file.readBytes()
-            } else {
-                context.assets.open(assetPath).use { it.readBytes() }
+    private fun createModelSession(
+        ortEnv: OrtEnvironment,
+        assetPath: String,
+        opts: OrtSession.SessionOptions,
+        modelName: String,
+    ): OrtSession {
+        val file = File(assetPath)
+        if (file.isAbsolute) {
+            if (!file.exists() || !file.isFile) {
+                throw OCRError.ModelNotFound(assetPath, Exception("Model file not found"))
             }
+            return try {
+                // Native file path lets ONNX Runtime mmap weights directly instead of duplicating on Java heap.
+                ortEnv.createSession(file.absolutePath, opts)
+            } catch (t: Throwable) {
+                throw OCRError.ModelLoadFailed(modelName, t)
+            }
+        }
+        val bytes = try {
+            context.assets.open(assetPath).use { it.readBytes() }
         } catch (t: Throwable) {
             throw OCRError.ModelNotFound(assetPath, t)
+        }
+        return try {
+            ortEnv.createSession(bytes, opts)
+        } catch (t: Throwable) {
+            throw OCRError.ModelLoadFailed(modelName, t)
         }
     }
 
@@ -139,7 +160,20 @@ class ORTSessionManager(
         input: FloatArray,
         shape: LongArray,
         modelName: String,
-    ): Pair<FloatArray, LongArray> {
+    ): Pair<FloatArray, LongArray> =
+        runSessionWithBuffer(ortEnv, session, inputName, input, shape, modelName) { buffer, outShape ->
+            Pair(copyFloatBuffer(buffer), outShape)
+        }
+
+    private fun <T> runSessionWithBuffer(
+        ortEnv: OrtEnvironment,
+        session: OrtSession,
+        inputName: String,
+        input: FloatArray,
+        shape: LongArray,
+        modelName: String,
+        consumer: (FloatBuffer, LongArray) -> T,
+    ): T {
         val tensor = try {
             OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(input), shape)
         } catch (t: Throwable) {
@@ -162,7 +196,7 @@ class ORTSessionManager(
                     .orElseThrow { Exception("No output tensor found") }
                 val outputTensor = ortValue as? OnnxTensor
                     ?: throw Exception("Output is not an ONNX tensor")
-                Pair(copyFloatBuffer(outputTensor.floatBuffer), outputTensor.info.shape)
+                consumer(outputTensor.floatBuffer, outputTensor.info.shape)
             } catch (t: Throwable) {
                 throw OCRError.InferenceFailed(modelName, t)
             }

@@ -55,9 +55,13 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SnackbarDuration
+import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
+import top.yukonga.miuix.kmp.utils.springAnimateToPage
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 
 @Composable
 fun SearchEvoRoot(
@@ -113,30 +117,15 @@ fun SearchEvoRoot(
     }
 
     fun showShortcutResult(shortcut: AppShortcutItem, result: ShortcutLaunchResult) {
-        val customToast = when (result) {
-            is ShortcutLaunchResult.Launched -> result.toastMessage
-            is ShortcutLaunchResult.Failed -> result.toastMessage
-        }
-        if (customToast != null) {
-            if (customToast.isNotEmpty()) {
-                val toastLong = when (result) {
-                    is ShortcutLaunchResult.Launched -> result.toastLong
-                    is ShortcutLaunchResult.Failed -> result.toastLong
-                }
-                Toast.makeText(
-                    context.applicationContext,
-                    customToast,
-                    if (toastLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
-                ).show()
-            }
-            return
-        }
-        when (result) {
-            is ShortcutLaunchResult.Launched -> when {
-                shortcut.isShellShortcut -> showNotice("已执行「${shortcut.name}」")
-                result.unfrozenPackage != null -> showNotice("已解冻并启动「${shortcut.name}」")
-            }
-            is ShortcutLaunchResult.Failed -> showNotice(shortcutLaunchFailureMessage(result.reason))
+        val feedback = result.resolveFeedback(label = shortcut.name, isShell = shortcut.isShellShortcut) ?: return
+        if (feedback.isCustomToast) {
+            Toast.makeText(
+                context.applicationContext,
+                feedback.message,
+                if (feedback.isLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
+            ).show()
+        } else {
+            showNotice(feedback.message, long = feedback.isLong)
         }
     }
 
@@ -236,26 +225,26 @@ fun SearchEvoRoot(
     }
 
     // The sheet handles Back while shown. A second Back during exit must not leave the page.
-    val hasAnyPopup = panel != null || exitingPanel != null || appMenu.selected != null
+    val hasAnyPopup = panel != null || exitingPanel != null || showIconPickerSheet || appMenu.selected != null
     BackHandler(enabled = exitingPanel != null) {}
 
     BackHandler(enabled = !hasAnyPopup && (selectedTab != 0 || searchState.query.isNotEmpty())) {
         if (selectedTab == 0 && searchState.query.isNotEmpty()) {
             viewModel.setQuery("")
         } else {
-            uiScope.launch(start = CoroutineStart.UNDISPATCHED) { mainPagerState.scrollToPage(0) }
+            uiScope.launch(start = CoroutineStart.UNDISPATCHED) { mainPagerState.springAnimateToPage(0) }
         }
     }
 
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0),
+        snackbarHost = { SnackbarHost(state = snackbarHostState) },
     ) { _ ->
         SearchPageFrame(
             pager = mainPagerState,
             pageBackdrop = activeBackdrop,
             modal = hasAnyPopup,
-            notices = snackbarHostState,
             onScan = { viewModel.launchScanner() },
             onQuickSearch = { ActionRouter.openOverlaySearch(context, delayMs = 0L) },
         ) { page, innerPadding, listState, scrollBehavior ->
@@ -525,7 +514,7 @@ fun SearchEvoRoot(
                         importBackupPicker.launch(arrayOf("*/*"))
                     },
                     onExportBackup = {
-                        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.getDefault()).format(java.util.Date())
+                        val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
                         exportBackupPicker.launch("SearchEVO-MIUIX-$stamp.evoBak")
                     },
                     onToggleSection = viewModel::toggleSection,

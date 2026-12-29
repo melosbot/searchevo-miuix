@@ -1,8 +1,7 @@
-package com.searchevo.miuix.ocr
+package com.paddle.ocr.ipc
 
 import android.app.Service
 import android.content.Intent
-import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -19,30 +18,37 @@ import com.paddle.ocr.EngineConfig
 import com.paddle.ocr.PaddleOCR
 import com.paddle.ocr.PaddleOCRConfig
 import com.paddle.ocr.util.OpenCVUtils
-import com.searchevo.miuix.data.OcrModeOption
-import com.searchevo.miuix.data.OcrModelProfileOption
 import kotlinx.coroutines.runBlocking
 import org.opencv.core.Core
 import java.io.FileInputStream
-import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
- * Isolated `:ocr` child process service hosting ONNX Runtime + OpenCV for local PP-OCRv6.
- * When unbound after idle timeout or low memory, releases native sessions and kills the `:ocr`
- * process so zero native memory pages linger in the main accessibility process.
+ * Isolated `:ocr` child process service shared by both SearchEVO and CopyEVO.
+ * Uses default foreground thread priority so ORT intra-op workers stay eligible for big cores,
+ * decodes SharedMemory/FD directly into an OpenCV Mat without an extra Bitmap copy, and tears
+ * down native sessions + process on unbind so zero native memory lingers in the main process.
  */
-class PaddleOcrProcessService : Service() {
+class OcrProcessService : Service() {
 
     private data class LoadedKey(
-        val profile: OcrModelProfileOption,
-        val mode: OcrModeOption,
         val detPath: String,
         val recPath: String,
         val recConfigPath: String,
+        val detLimitSideLen: Int,
+        val detThresh: Float,
+        val detBoxThresh: Float,
+        val detUnclipRatio: Float,
+        val recMaxWidth: Int,
+        val recBatchSize: Int,
+        val minBoxWidth: Int,
+        val minBoxHeight: Int,
+        val numThreads: Int,
+        val useNnapi: Boolean,
+        val nnapiUseFp16: Boolean,
     )
 
     private val mainHandler = Handler(Looper.getMainLooper(), ::handleIncomingMessage)
@@ -54,9 +60,10 @@ class PaddleOcrProcessService : Service() {
         LinkedBlockingQueue(),
     ) { task ->
         Thread({
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            // Keep default priority so ONNX Runtime worker threads are not pinned to little cores.
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
             task.run()
-        }, "searchevo-ocr-worker")
+        }, "ppocr-worker")
     }
 
     @Volatile
@@ -71,23 +78,33 @@ class PaddleOcrProcessService : Service() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_BACKGROUND || level >= TRIM_MEMORY_RUNNING_CRITICAL) {
-            worker.execute(::releaseOcr)
+            scheduleRelease()
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
-        worker.execute(::releaseOcr)
+        scheduleRelease()
     }
 
     override fun onDestroy() {
         stopping = true
-        worker.execute {
+        runCatching {
+            worker.execute {
+                releaseOcr()
+                Process.killProcess(Process.myPid())
+            }
+        }.onFailure {
             releaseOcr()
             Process.killProcess(Process.myPid())
         }
         worker.shutdown()
         super.onDestroy()
+    }
+
+    private fun scheduleRelease() {
+        if (stopping || worker.isShutdown) return
+        runCatching { worker.execute(::releaseOcr) }
     }
 
     private fun handleIncomingMessage(message: Message): Boolean {
@@ -101,22 +118,28 @@ class PaddleOcrProcessService : Service() {
                 ParcelFileDescriptor::class.java.classLoader
             }
         }
-        if (stopping) {
+        if (stopping || worker.isShutdown) {
             closeFrameDescriptors(data)
             sendReply(replyTo, requestId, Bundle().apply { putString(KEY_ERROR, "OCR 服务正在退出") })
             return true
         }
-        worker.execute {
-            val replyBundle = Bundle()
-            try {
-                runRecognizeTask(data, replyBundle)
-            } catch (t: Throwable) {
-                Log.e(TAG, "OCR worker failed", t)
-                replyBundle.putString(KEY_ERROR, t.message ?: t.javaClass.simpleName)
-            } finally {
-                closeFrameDescriptors(data)
+        val submitted = runCatching {
+            worker.execute {
+                val replyBundle = Bundle()
+                try {
+                    runRecognizeTask(data, replyBundle)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "OCR worker failed", t)
+                    replyBundle.putString(KEY_ERROR, t.message ?: t.javaClass.simpleName)
+                } finally {
+                    closeFrameDescriptors(data)
+                }
+                sendReply(replyTo, requestId, replyBundle)
             }
-            sendReply(replyTo, requestId, replyBundle)
+        }.isSuccess
+        if (!submitted) {
+            closeFrameDescriptors(data)
+            sendReply(replyTo, requestId, Bundle().apply { putString(KEY_ERROR, "OCR 服务正在退出") })
         }
         return true
     }
@@ -128,12 +151,6 @@ class PaddleOcrProcessService : Service() {
         val expectedBytes = width.toLong() * height.toLong() * 4L
         require(expectedBytes in 1L..MAX_FRAME_BYTES) { "图像尺寸超出限制: $expectedBytes" }
 
-        val profile = data.getString(KEY_PROFILE)
-            ?.let { runCatching { OcrModelProfileOption.valueOf(it) }.getOrNull() }
-            ?: OcrModelProfileOption.LITE
-        val mode = data.getString(KEY_MODE)
-            ?.let { runCatching { OcrModeOption.valueOf(it) }.getOrNull() }
-            ?: OcrModeOption.NORMAL
         val detPath = data.getString(KEY_DET_PATH).orEmpty()
         val recPath = data.getString(KEY_REC_PATH).orEmpty()
         val recConfigPath = data.getString(KEY_REC_CONFIG_PATH).orEmpty()
@@ -141,13 +158,26 @@ class PaddleOcrProcessService : Service() {
             "缺少模型路径参数"
         }
 
-        val bitmap = decodeBitmapFromBundle(data, width, height, expectedBytes)
-        val result = try {
-            val engine = getOrCreateEngine(profile, mode, detPath, recPath, recConfigPath)
-            runBlocking { engine.recognize(bitmap) }
-        } finally {
-            if (!bitmap.isRecycled) bitmap.recycle()
-        }
+        val key = LoadedKey(
+            detPath = detPath,
+            recPath = recPath,
+            recConfigPath = recConfigPath,
+            detLimitSideLen = data.getInt(KEY_DET_LIMIT_SIDE_LEN, 1600),
+            detThresh = data.getFloat(KEY_DET_THRESH, 0.2f),
+            detBoxThresh = data.getFloat(KEY_DET_BOX_THRESH, 0.4f),
+            detUnclipRatio = data.getFloat(KEY_DET_UNCLIP_RATIO, 1.4f),
+            recMaxWidth = data.getInt(KEY_REC_MAX_WIDTH, 1344),
+            recBatchSize = data.getInt(KEY_REC_BATCH_SIZE, 4),
+            minBoxWidth = data.getInt(KEY_MIN_BOX_WIDTH, 10),
+            minBoxHeight = data.getInt(KEY_MIN_BOX_HEIGHT, 8),
+            numThreads = data.getInt(KEY_NUM_THREADS, 4).coerceAtLeast(1),
+            useNnapi = data.getBoolean(KEY_USE_NNAPI, false),
+            nnapiUseFp16 = data.getBoolean(KEY_NNAPI_FP16, false),
+        )
+
+        val rgbaBytes = readRgbaFrameFromBundle(data, expectedBytes.toInt())
+        val engine = getOrCreateEngine(key)
+        val result = runBlocking { engine.recognizeRgba(rgbaBytes, width, height) }
 
         val items = result.results
         val lefts = IntArray(items.size)
@@ -189,55 +219,42 @@ class PaddleOcrProcessService : Service() {
         replyBundle.putLong(KEY_TOTAL_MS, result.totalTimeMs)
     }
 
-    @Suppress("DEPRECATION")
-    private fun decodeBitmapFromBundle(
-        data: Bundle,
-        width: Int,
-        height: Int,
-        expectedBytes: Long,
-    ): Bitmap {
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    private fun readRgbaFrameFromBundle(data: Bundle, expectedBytes: Int): ByteArray {
+        val bytes = ByteArray(expectedBytes)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             val shm = readParcelableCompat<SharedMemory>(data, KEY_FRAME_SHM)
             if (shm != null) {
-                copySharedMemoryToBitmap(shm, expectedBytes, bitmap)
-                return bitmap
+                copySharedMemoryToBytes(shm, bytes)
+                return bytes
             }
         }
         val pfd = readParcelableCompat<ParcelFileDescriptor>(data, KEY_FRAME_FD)
             ?: error("缺少共享图像数据")
         pfd.use { descriptor ->
             FileInputStream(descriptor.fileDescriptor).use { fis ->
-                val mapped: ByteBuffer = fis.channel.map(FileChannel.MapMode.READ_ONLY, 0L, expectedBytes)
-                bitmap.copyPixelsFromBuffer(mapped)
+                val mapped = fis.channel.map(FileChannel.MapMode.READ_ONLY, 0L, expectedBytes.toLong())
+                mapped.get(bytes)
             }
         }
-        return bitmap
+        return bytes
     }
 
     @RequiresApi(Build.VERSION_CODES.O_MR1)
-    private fun copySharedMemoryToBitmap(shm: SharedMemory, expectedBytes: Long, bitmap: Bitmap) {
+    private fun copySharedMemoryToBytes(shm: SharedMemory, dst: ByteArray) {
         shm.use { mem ->
-            require(mem.size >= expectedBytes) { "共享内存大小不足: ${mem.size} < $expectedBytes" }
+            require(mem.size >= dst.size) { "共享内存大小不足: ${mem.size} < ${dst.size}" }
             val buffer = mem.mapReadOnly()
             try {
-                bitmap.copyPixelsFromBuffer(buffer)
+                buffer.get(dst)
             } finally {
                 SharedMemory.unmap(buffer)
             }
         }
     }
 
-    private fun getOrCreateEngine(
-        profile: OcrModelProfileOption,
-        mode: OcrModeOption,
-        detPath: String,
-        recPath: String,
-        recConfigPath: String,
-    ): PaddleOCR {
-        val wantKey = LoadedKey(profile, mode, detPath, recPath, recConfigPath)
+    private fun getOrCreateEngine(key: LoadedKey): PaddleOCR {
         ocr?.let { existing ->
-            if (loadedKey == wantKey) return existing
+            if (loadedKey == key) return existing
         }
         releaseOcr()
 
@@ -248,36 +265,47 @@ class PaddleOcrProcessService : Service() {
         Core.setNumThreads(1)
 
         val paddleConfig = PaddleOCRConfig(
-            detLimitSideLen = mode.detLimitSideLen,
+            detLimitSideLen = key.detLimitSideLen,
             detLimitType = DET_LIMIT_TYPE,
-            detThresh = profile.detThresh,
-            detBoxThresh = profile.detBoxThresh,
-            detUnclipRatio = profile.detUnclipRatio,
+            detThresh = key.detThresh,
+            detBoxThresh = key.detBoxThresh,
+            detUnclipRatio = key.detUnclipRatio,
             recScoreThresh = 0.0f,
-            recBatchSize = mode.recBatchSize,
-            recMaxWidth = mode.recMaxWidth,
-            minBoxWidth = mode.minBoxWidth,
-            minBoxHeight = mode.minBoxHeight,
+            recBatchSize = key.recBatchSize,
+            recMaxWidth = key.recMaxWidth,
+            minBoxWidth = key.minBoxWidth,
+            minBoxHeight = key.minBoxHeight,
         )
 
-        val created = runBlocking {
-            PaddleOCR.create(
-                context = applicationContext,
-                config = paddleConfig,
-                engineConfig = EngineConfig(
-                    numThreads = mode.numThreads,
-                    useNnapi = false,
-                    nnapiCpuDisabled = true,
-                    nnapiUseFp16 = false,
-                ),
-                detModelAssetPath = detPath,
-                recModelAssetPath = recPath,
-                recConfigAssetPath = recConfigPath,
-            )
+        val created = if (key.useNnapi) {
+            runCatching { createEngine(paddleConfig, key, useNnapi = true) }
+                .getOrElse { createEngine(paddleConfig, key, useNnapi = false) }
+        } else {
+            createEngine(paddleConfig, key, useNnapi = false)
         }
         ocr = created
-        loadedKey = wantKey
+        loadedKey = key
         return created
+    }
+
+    private fun createEngine(
+        paddleConfig: PaddleOCRConfig,
+        key: LoadedKey,
+        useNnapi: Boolean,
+    ): PaddleOCR = runBlocking {
+        PaddleOCR.create(
+            context = applicationContext,
+            config = paddleConfig,
+            engineConfig = EngineConfig(
+                numThreads = key.numThreads,
+                useNnapi = useNnapi,
+                nnapiCpuDisabled = true,
+                nnapiUseFp16 = key.nnapiUseFp16,
+            ),
+            detModelAssetPath = key.detPath,
+            recModelAssetPath = key.recPath,
+            recConfigAssetPath = key.recConfigPath,
+        )
     }
 
     private fun releaseOcr() {
@@ -312,7 +340,7 @@ class PaddleOcrProcessService : Service() {
     }
 
     companion object {
-        private const val TAG = "PaddleOcrProcess"
+        private const val TAG = "OcrProcessService"
         private const val DET_LIMIT_TYPE = "max"
         private const val MAX_FRAME_BYTES = 64L * 1024L * 1024L
 
@@ -321,11 +349,20 @@ class PaddleOcrProcessService : Service() {
         const val KEY_FRAME_FD = "frameFd"
         const val KEY_WIDTH = "width"
         const val KEY_HEIGHT = "height"
-        const val KEY_PROFILE = "profile"
-        const val KEY_MODE = "mode"
         const val KEY_DET_PATH = "detPath"
         const val KEY_REC_PATH = "recPath"
         const val KEY_REC_CONFIG_PATH = "recConfigPath"
+        const val KEY_DET_LIMIT_SIDE_LEN = "detLimitSideLen"
+        const val KEY_DET_THRESH = "detThresh"
+        const val KEY_DET_BOX_THRESH = "detBoxThresh"
+        const val KEY_DET_UNCLIP_RATIO = "detUnclipRatio"
+        const val KEY_REC_MAX_WIDTH = "recMaxWidth"
+        const val KEY_REC_BATCH_SIZE = "recBatchSize"
+        const val KEY_MIN_BOX_WIDTH = "minBoxWidth"
+        const val KEY_MIN_BOX_HEIGHT = "minBoxHeight"
+        const val KEY_NUM_THREADS = "numThreads"
+        const val KEY_USE_NNAPI = "useNnapi"
+        const val KEY_NNAPI_FP16 = "nnapiFp16"
 
         const val KEY_LEFTS = "lefts"
         const val KEY_TOPS = "tops"

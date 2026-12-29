@@ -1,25 +1,20 @@
 package com.searchevo.miuix.service
 
-import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import com.searchevo.miuix.MainActivity
 import com.searchevo.miuix.OverlaySearchActivity
 import com.searchevo.miuix.R
@@ -41,29 +36,6 @@ class EdgeOverlayService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: EdgeHandleController? = null
-    private var screenReceiverRegistered = false
-
-    private val screenStateReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            val action = intent?.action ?: return
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            when (action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    if (pm?.isInteractive == true) return
-                    controller?.setScreenInteractive(false)
-                }
-                Intent.ACTION_USER_PRESENT -> {
-                    controller?.setScreenInteractive(true)
-                }
-                Intent.ACTION_SCREEN_ON -> {
-                    val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                    if (pm?.isInteractive != false && km?.isKeyguardLocked != true) {
-                        controller?.setScreenInteractive(true)
-                    }
-                }
-            }
-        }
-    }
 
     override fun onCreate() {
         super.onCreate()
@@ -71,19 +43,8 @@ class EdgeOverlayService : Service() {
         ensureNotificationChannel()
         startForegroundSafe()
 
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_USER_PRESENT)
-        }
-        ContextCompat.registerReceiver(this, screenStateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        screenReceiverRegistered = true
-
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-        val unlockedInteractive = (pm?.isInteractive != false) && (km?.isKeyguardLocked != true)
         controller = EdgeHandleController(this, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY).apply {
-            setScreenInteractive(unlockedInteractive)
+            startScreenStateTracking()
         }
         serviceScope.launch {
             combine(
@@ -129,11 +90,7 @@ class EdgeOverlayService : Service() {
     }
 
     override fun onDestroy() {
-        if (screenReceiverRegistered) {
-            runCatching { unregisterReceiver(screenStateReceiver) }
-            screenReceiverRegistered = false
-        }
-        controller?.clear()
+        controller?.release()
         controller = null
         serviceScope.cancel()
         _isRunning.value = false

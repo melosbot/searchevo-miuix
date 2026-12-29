@@ -74,6 +74,7 @@ object CopyDirectEngine {
     fun matchCandidates(
         text: String,
         rules: List<CopyDirectRule> = CopyDirectRules.builtIn,
+        isInstalled: (String) -> Boolean = { true },
     ): Sequence<CopyDirectCandidate> = sequence {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || trimmed.length > MAX_INPUT_LENGTH) return@sequence
@@ -82,6 +83,7 @@ object CopyDirectEngine {
 
         for (rule in rules) {
             if (rule.packageName.isBlank()) continue
+            if (!isInstalled(rule.packageName)) continue
             if (rule.skipUrlText && hasHttpUrl) continue
 
             val triggerMatch = rule.triggerRegexes.firstNotNullOfOrNull { it.find(trimmed) } ?: continue

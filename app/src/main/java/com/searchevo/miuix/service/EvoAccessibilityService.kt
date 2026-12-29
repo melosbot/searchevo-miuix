@@ -2,24 +2,19 @@ package com.searchevo.miuix.service
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
-import android.app.KeyguardManager
-import android.content.BroadcastReceiver
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.provider.Settings
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
-import androidx.core.content.ContextCompat
 import com.searchevo.miuix.OverlaySearchActivity
 import com.searchevo.miuix.ScreenContentActivity
 import com.searchevo.miuix.SearchEvoApp
@@ -37,10 +32,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
-import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
+import kotlin.math.roundToLong
 
 class EvoAccessibilityService : AccessibilityService() {
 
@@ -48,29 +44,6 @@ class EvoAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var captureExecutor: ExecutorService? = null
     private var handleController: EdgeHandleController? = null
-    private var screenReceiverRegistered = false
-
-    private val screenStateReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            val action = intent?.action ?: return
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            when (action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    if (pm?.isInteractive == true) return
-                    handleController?.setScreenInteractive(false)
-                }
-                Intent.ACTION_USER_PRESENT -> {
-                    handleController?.setScreenInteractive(true)
-                }
-                Intent.ACTION_SCREEN_ON -> {
-                    val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                    if (pm?.isInteractive != false && km?.isKeyguardLocked != true) {
-                        handleController?.setScreenInteractive(true)
-                    }
-                }
-            }
-        }
-    }
 
     private fun disableWindowTracking() {
         runCatching {
@@ -94,20 +67,9 @@ class EvoAccessibilityService : AccessibilityService() {
         // Enforce zero background event wakeups and zero persistent interactive-window tracking
         disableWindowTracking()
 
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_USER_PRESENT)
-        }
-        ContextCompat.registerReceiver(this, screenStateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        screenReceiverRegistered = true
-
         // TYPE_ACCESSIBILITY_OVERLAY sits at higher z-order on HyperOS & requires zero notification!
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-        val unlockedInteractive = (pm?.isInteractive != false) && (km?.isKeyguardLocked != true)
         handleController = EdgeHandleController(this, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY).apply {
-            setScreenInteractive(unlockedInteractive)
+            startScreenStateTracking()
         }
         serviceScope.launch {
             SearchEvoApp.instance.settingsStore.settingsFlow
@@ -131,11 +93,7 @@ class EvoAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
-        if (screenReceiverRegistered) {
-            runCatching { unregisterReceiver(screenStateReceiver) }
-            screenReceiverRegistered = false
-        }
-        handleController?.clear()
+        handleController?.release()
         handleController = null
         captureExecutor?.shutdownNow()
         captureExecutor = null
@@ -225,16 +183,29 @@ class EvoAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun frameSettleDelayMs(requestedDelayMs: Long): Long {
+        if (requestedDelayMs <= 0L) return 0L
+        val refreshRate = runCatching {
+            val dm = getSystemService(DisplayManager::class.java)
+            dm?.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate
+        }.getOrNull()?.takeIf { it >= 30f } ?: 60f
+        // ~1.8 frames clears the just-hidden wheel without waiting a full 60Hz budget on 120Hz displays.
+        val adaptive = (1_800.0 / refreshRate).roundToLong().coerceIn(14L, 24L)
+        return minOf(requestedDelayMs, adaptive)
+    }
+
     /**
-     * Only capture a frame when the Miuix surfaces can sample it. After 160 ms, open
-     * with the components' opaque backgrounds rather than waiting for the screenshot.
+     * Only capture a frame when the Miuix surfaces can sample it. Keeps the immutable HARDWARE
+     * bitmap directly to avoid an ~18MB GPU->CPU->GPU round-trip on Android 13+.
      */
     fun captureScreenAndOpenOverlaySearch(delayMs: Long = 24L) {
         val launchIntent = Intent(this, OverlaySearchActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         val snap = SearchEvoApp.instance.settingsStore.currentSnapshot()
-        val needsScreenshot = isRuntimeShaderSupported() && snap?.enableGlassBlur == true
+        val needsScreenshot = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            isRuntimeShaderSupported() &&
+            snap?.enableGlassBlur == true
         if (!needsScreenshot) {
             HyperGlassHelper.setPendingOverlayScreenshot(null)
             runCatching { startActivity(launchIntent) }
@@ -250,9 +221,10 @@ class EvoAccessibilityService : AccessibilityService() {
                 bitmap?.recycle()
             }
         }
-        mainHandler.postDelayed({
-            // Safety fallback so Quick Search never waits more than 160ms
-            mainHandler.postDelayed({ launchOnce(null) }, 160L)
+        val effectiveDelay = frameSettleDelayMs(delayMs)
+        val triggerCapture = Runnable {
+            // Safety fallback so Quick Search never waits more than 120ms
+            mainHandler.postDelayed({ launchOnce(null) }, 120L)
             runCatching {
                 takeScreenshot(
                     Display.DEFAULT_DISPLAY,
@@ -260,12 +232,9 @@ class EvoAccessibilityService : AccessibilityService() {
                     object : TakeScreenshotCallback {
                         override fun onSuccess(screenshot: ScreenshotResult) {
                             val hwBuffer = screenshot.hardwareBuffer
-                            var hardwareBitmap: Bitmap? = null
                             val bmp = try {
-                                hardwareBitmap = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
-                                hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                                Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
                             } finally {
-                                hardwareBitmap?.recycle()
                                 hwBuffer.close()
                             }
                             launchOnce(bmp)
@@ -279,7 +248,8 @@ class EvoAccessibilityService : AccessibilityService() {
             }.onFailure {
                 launchOnce(null)
             }
-        }, delayMs)
+        }
+        if (effectiveDelay <= 0L) triggerCapture.run() else mainHandler.postDelayed(triggerCapture, effectiveDelay)
     }
 
     private fun traverseNode(node: AccessibilityNodeInfo?, out: LinkedHashSet<String>, depth: Int) {

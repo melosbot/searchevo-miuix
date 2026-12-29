@@ -1,8 +1,9 @@
 -keep class ai.onnxruntime.** { *; }
--keep class org.opencv.** { *; }
+-keepclasseswithmembers class org.opencv.** {
+    native <methods>;
+}
 -keep class com.paddle.ocr.** { *; }
 -keep class com.jwg.copyevo.screenContent.screenshot.CaptureScreenService { *; }
--keep class com.jwg.copyevo.ocr.CopyEvoOcrProcessService { *; }
 
 -keep class top.yukonga.miuix.kmp.blur.** { *; }
 -keep class top.yukonga.miuix.kmp.material.** { *; }

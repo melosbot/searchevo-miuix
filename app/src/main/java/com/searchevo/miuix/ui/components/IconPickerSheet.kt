@@ -27,6 +27,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,16 +80,23 @@ fun IconPickerSheet(
     var packTab by remember { mutableIntStateOf(0) }
     var selectedStyle by remember { mutableStateOf(IconBadgeStyle.OCEAN_BLUE) }
     var save by remember(show, iconStorageKey) { mutableStateOf<(suspend () -> String?)?>(null) }
+    val searchState = rememberTextFieldState()
     val saving = save != null
+    val controlsEnabled = show && !saving
     GlassBottomSheet(
         show = show,
         onDismissRequest = onDismiss,
+        onDismissFinished = {
+            if (!show) {
+                searchState.setTextAndPlaceCursorAtEnd("")
+                IconLibraryRenderer.trimMemory()
+            }
+        },
         allowDismiss = !saving,
         backdrop = backdrop,
         title = stringResource(R.string.editor_icon_title),
     ) { innerPadding ->
         val focus = LocalFocusManager.current
-        val searchState = rememberTextFieldState()
         val miuixGrid = rememberLazyGridState()
         val lucideGrid = rememberLazyGridState()
         val stylesList = rememberLazyListState(initialFirstVisibleItemIndex = selectedStyle.ordinal)
@@ -141,23 +149,25 @@ fun IconPickerSheet(
                 EditorActionButton(
                     text = stringResource(R.string.editor_icon_gallery),
                     onClick = {
+                        if (!controlsEnabled) return@EditorActionButton
                         focus.clearFocus()
                         onDismiss()
                         onPickFromGallery()
                     },
                     role = GlassDialogButtonRole.Primary,
-                    enabled = !saving,
+                    enabled = controlsEnabled,
                     modifier = Modifier.weight(1f),
                 )
                 if (showReset && onResetDefault != null) {
                     EditorActionButton(
                         text = stringResource(R.string.editor_reset),
                         onClick = {
+                            if (!controlsEnabled) return@EditorActionButton
                             focus.clearFocus()
                             onResetDefault()
                             onDismiss()
                         },
-                        enabled = !saving,
+                        enabled = controlsEnabled,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -170,7 +180,7 @@ fun IconPickerSheet(
                     stringResource(R.string.editor_icon_pack, "Lucide", LucideIconsCatalog.TOTAL_COUNT),
                 ),
                 selectedIndex = packTab,
-                onSelect = { if (!saving) packTab = it },
+                onSelect = { if (controlsEnabled) packTab = it },
                 backdrop = backdrop,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -191,7 +201,7 @@ fun IconPickerSheet(
                         modifier = Modifier
                             .widthIn(min = 50.dp)
                             .clip(IconCellShape)
-                            .selectable(selected, enabled = !saving, role = Role.RadioButton) { selectedStyle = style }
+                            .selectable(selected, enabled = controlsEnabled, role = Role.RadioButton) { selectedStyle = style }
                             .padding(horizontal = 4.dp, vertical = 2.dp),
                     ) {
                         val ring = if (selected) Modifier.border(2.dp, MiuixTheme.colorScheme.primary, IconCellShape) else Modifier

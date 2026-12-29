@@ -40,8 +40,6 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import top.yukonga.miuix.kmp.glass.GlassIconButton
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -123,7 +121,7 @@ fun ShortcutCreatorSheet(
             }
         }
 
-        EditorForm(innerPadding = innerPadding, onDismiss = onDismiss, onConfirm = { submit(test = false) }) {
+        EditorForm(innerPadding = innerPadding, enabled = show, onDismiss = onDismiss, onConfirm = { submit(test = false) }) {
             SheetGlassTabRow(
                 tabs = listOf(stringResource(R.string.editor_shortcut_web), stringResource(R.string.editor_shortcut_shell)),
                 selectedIndex = modeTab,
@@ -260,17 +258,13 @@ fun WheelEditorSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (parent != null && !sorting) {
-                    GlassIconButton(onClick = {
-                        focus.clearFocus()
-                        leaveChild()
-                    }) {
-                        EvoSymbolIcon(
-                            symbol = MiuixIcons.Symbol.Back,
-                            contentDescription = stringResource(R.string.editor_wheel_back),
-                            tint = MiuixTheme.colorScheme.onBackground,
-                            size = EvoIcons.SizeGlassTopBar,
-                        )
-                    }
+                    EvoGlassBackButton(
+                        onBack = {
+                            focus.clearFocus()
+                            leaveChild()
+                        },
+                        contentDescription = stringResource(R.string.editor_wheel_back),
+                    )
                 }
                 Text(
                     text = stringResource(if (parent == null) R.string.editor_wheel_title else R.string.editor_wheel_children_title),

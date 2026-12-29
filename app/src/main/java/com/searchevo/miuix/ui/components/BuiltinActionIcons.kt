@@ -2,6 +2,7 @@ package com.searchevo.miuix.ui.components
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.LruCache
 import com.searchevo.miuix.data.EdgeTriggerAction
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.AiScan
@@ -15,7 +16,6 @@ import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.icon.symbol.SmallWindow
 import top.yukonga.miuix.kmp.icon.symbol.Translate
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
-import java.util.concurrent.ConcurrentHashMap
 
 internal data class BuiltinSymbolSpec(
     val symbol: VariableSymbol,
@@ -28,8 +28,13 @@ internal data class BuiltinSymbolSpec(
  */
 object BuiltinActionIcons {
 
-    private val bitmapCache = ConcurrentHashMap<Pair<EdgeTriggerAction, Int>, Bitmap>()
-    private val shellBitmapCache = ConcurrentHashMap<Int, Bitmap>()
+    private val bitmapCache = LruCache<Pair<EdgeTriggerAction, Int>, Bitmap>(24)
+    private val shellBitmapCache = LruCache<Int, Bitmap>(4)
+
+    fun trimMemory() {
+        bitmapCache.evictAll()
+        shellBitmapCache.evictAll()
+    }
 
     /** Official Lucide 1.92.0 `terminal` glyph (`>_`). */
     internal val SHELL_TERMINAL_PATHS = listOf("M12 19h8", "m4 17 6-6-6-6")
@@ -55,10 +60,10 @@ object BuiltinActionIcons {
     ): Bitmap {
         val clamped = sizePx.coerceIn(48, 512)
         val key = action to clamped
-        bitmapCache[key]?.let { if (!it.isRecycled) return it }
+        bitmapCache.get(key)?.let { if (!it.isRecycled) return it }
         val spec = specFor(action)
         return IconLibraryRenderer.renderMiuixIconToBitmap(spec.symbol, spec.style, clamped).also {
-            bitmapCache[key] = it
+            bitmapCache.put(key, it)
         }
     }
 
@@ -67,13 +72,13 @@ object BuiltinActionIcons {
         sizePx: Int = 160,
     ): Bitmap {
         val clamped = sizePx.coerceIn(48, 512)
-        shellBitmapCache[clamped]?.let { if (!it.isRecycled) return it }
+        shellBitmapCache.get(clamped)?.let { if (!it.isRecycled) return it }
         return IconLibraryRenderer.renderLucideIconToBitmap(
             pathStrings = SHELL_TERMINAL_PATHS,
             style = IconBadgeStyle.TERMINAL_DARK,
             sizePx = clamped,
         ).also {
-            shellBitmapCache[clamped] = it
+            shellBitmapCache.put(clamped, it)
         }
     }
 }

@@ -33,4 +33,5 @@ dependencies {
     api(libs.opencv.android)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.core.ktx)
+    testImplementation(libs.junit)
 }

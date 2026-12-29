@@ -39,15 +39,16 @@ class RecognitionEngine(
         val preResult = RecPreprocessor.preprocessBatch(crops, recMaxWidth)
         val preprocessMs = System.currentTimeMillis() - preStart
 
-        // Inference
+        // Inference + zero-copy CTC decode directly on native FloatBuffer
         val infStart = System.currentTimeMillis()
-        val (outputData, outputShape) = ortManager.runRecognition(preResult.tensorData, preResult.shape)
-        val inferenceMs = System.currentTimeMillis() - infStart
-
-        // Postprocess (CTC decode)
-        val postStart = System.currentTimeMillis()
-        val decoded = CTCDecoder.decode(outputData, outputShape, characterList)
-        val postprocessMs = System.currentTimeMillis() - postStart
+        var postprocessMs = 0L
+        val decoded = ortManager.runRecognition(preResult.tensorData, preResult.shape) { outputBuffer, outputShape ->
+            val postStart = System.currentTimeMillis()
+            val out = CTCDecoder.decode(outputBuffer, outputShape, characterList)
+            postprocessMs = System.currentTimeMillis() - postStart
+            out
+        }
+        val inferenceMs = (System.currentTimeMillis() - infStart - postprocessMs).coerceAtLeast(0L)
 
         val inputShape = preResult.shape.map { it.toInt() }
         val timeMs = preprocessMs + inferenceMs + postprocessMs

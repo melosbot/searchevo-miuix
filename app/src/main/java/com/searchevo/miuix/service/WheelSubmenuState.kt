@@ -48,7 +48,8 @@ internal class WheelSubmenuState {
     var selectedChildIndex: Int = -1
         private set
 
-    private var holdStartMs: Long = -1L
+    var holdStartMs: Long = -1L
+        private set
     private var lastPointerX: Float = 0f
     private var lastPointerY: Float = 0f
 
@@ -116,7 +117,8 @@ internal class WheelSubmenuState {
         return if (elapsed < EdgeConfig.SUBMENU_HOLD_PROGRESS_DELAY_MS) {
             minOf(EdgeConfig.SUBMENU_HOLD_PROGRESS_DELAY_MS - elapsed, remaining)
         } else {
-            minOf(16L, remaining)
+            // The view animates the progress ring at native VSync; wake only when expansion fires.
+            remaining
         }
     }
 

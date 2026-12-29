@@ -8,7 +8,10 @@ object HyperGlassHelper {
     private val pendingScreenshot = AtomicReference<Bitmap?>()
 
     fun setPendingOverlayScreenshot(bitmap: Bitmap?) {
-        pendingScreenshot.set(bitmap)
+        val previous = pendingScreenshot.getAndSet(bitmap)
+        if (previous != null && previous !== bitmap && !previous.isRecycled) {
+            previous.recycle()
+        }
     }
 
     fun consumePendingOverlayScreenshot(): Bitmap? = pendingScreenshot.getAndSet(null)

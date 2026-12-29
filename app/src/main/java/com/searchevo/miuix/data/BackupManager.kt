@@ -7,9 +7,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
+import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -36,6 +37,10 @@ object BackupManager {
 
     private const val NATIVE_SETTINGS_ENTRY = "miuix_settings.json"
     private const val LEGACY_INFO_ENTRY = "info.json"
+    private const val MAX_JSON_ENTRY_BYTES = 4 * 1024 * 1024
+    private const val MAX_ICON_ENTRY_BYTES = 2 * 1024 * 1024
+    private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 32L * 1024L * 1024L
+    private const val MAX_ZIP_ENTRIES = 512
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -104,71 +109,100 @@ object BackupManager {
         currentSettings: UserSettings,
     ): Pair<BackupImportSummary, UserSettings?> = withContext(Dispatchers.IO) {
         runCatching {
-            val allBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            val rawStream = context.contentResolver.openInputStream(uri)
                 ?: return@withContext BackupImportSummary(false, errorMessage = "无法读取所选文件") to null
 
-            // Check ZIP magic header PK\x03\x04
-            val isZip = allBytes.size >= 4 &&
-                allBytes[0] == 0x50.toByte() &&
-                allBytes[1] == 0x4B.toByte() &&
-                allBytes[2] == 0x03.toByte() &&
-                allBytes[3] == 0x04.toByte()
-
-            if (!isZip) {
-                val rawText = allBytes.toString(Charsets.UTF_8).trim()
-                if (rawText.startsWith("{")) {
-                    val obj = JSONObject(rawText)
-                    return@withContext if (obj.has("search") || obj.has("shortcut") || obj.has("corner")) {
-                        parseLegacyInfoJson(context, obj, emptyMap(), currentSettings)
-                    } else {
-                        parseNativeSettingsJson(rawText, emptyMap())
-                    }
+            rawStream.use { input ->
+                val buffered = BufferedInputStream(input, 16 * 1024)
+                buffered.mark(4)
+                val header = ByteArray(4)
+                var headerRead = 0
+                while (headerRead < 4) {
+                    val n = buffered.read(header, headerRead, 4 - headerRead)
+                    if (n < 0) break
+                    headerRead += n
                 }
-                return@withContext BackupImportSummary(false, errorMessage = "不支持的备份文件格式（请选择 .evoBak 或 .zip 文件）") to null
-            }
+                buffered.reset()
 
-            var nativeJson: String? = null
-            var legacyJson: String? = null
-            val rawIcons = LinkedHashMap<String, ByteArray>()
+                val isZip = headerRead == 4 &&
+                    header[0] == 0x50.toByte() &&
+                    header[1] == 0x4B.toByte() &&
+                    header[2] == 0x03.toByte() &&
+                    header[3] == 0x04.toByte()
 
-            ZipInputStream(ByteArrayInputStream(allBytes)).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    if (!entry.isDirectory) {
-                        val name = entry.name.replace('\\', '/')
-                        val entryBytes = readZipEntryBytes(zis)
-                        when {
-                            name == NATIVE_SETTINGS_ENTRY || name.endsWith("/$NATIVE_SETTINGS_ENTRY") -> {
-                                nativeJson = entryBytes.toString(Charsets.UTF_8)
-                            }
-                            name == LEGACY_INFO_ENTRY || name.endsWith("/$LEGACY_INFO_ENTRY") -> {
-                                legacyJson = entryBytes.toString(Charsets.UTF_8)
-                            }
-                            name.contains("icon/", ignoreCase = true) -> {
-                                val iconKey = name.substringAfterLast('/')
-                                if (iconKey.isNotBlank() && entryBytes.isNotEmpty()) {
-                                    rawIcons[iconKey] = entryBytes
+                if (!isZip) {
+                    val rawBytes = readBoundedBytes(buffered, MAX_JSON_ENTRY_BYTES)
+                        ?: return@withContext BackupImportSummary(false, errorMessage = "备份文件过大（超过 4 MB 限制）") to null
+                    val rawText = rawBytes.toString(Charsets.UTF_8).trim()
+                    if (rawText.startsWith("{")) {
+                        val obj = JSONObject(rawText)
+                        return@withContext if (obj.has("search") || obj.has("shortcut") || obj.has("corner")) {
+                            parseLegacyInfoJson(context, obj, emptyMap(), currentSettings)
+                        } else {
+                            parseNativeSettingsJson(rawText, emptyMap())
+                        }
+                    }
+                    return@withContext BackupImportSummary(false, errorMessage = "不支持的备份文件格式（请选择 .evoBak 或 .zip 文件）") to null
+                }
+
+                var nativeJson: String? = null
+                var legacyJson: String? = null
+                val savedIconPathByName = LinkedHashMap<String, String>()
+                var entryCount = 0
+                var totalBytes = 0L
+
+                ZipInputStream(buffered).use { zis ->
+                    while (true) {
+                        val entry = zis.nextEntry ?: break
+                        entryCount++
+                        if (entryCount > MAX_ZIP_ENTRIES) {
+                            return@withContext BackupImportSummary(false, errorMessage = "备份压缩包条目数过多") to null
+                        }
+                        if (!entry.isDirectory) {
+                            val name = entry.name.replace('\\', '/')
+                            if (!name.contains("..")) {
+                                val remaining = (MAX_TOTAL_UNCOMPRESSED_BYTES - totalBytes).coerceAtLeast(0L)
+                                when {
+                                    name == NATIVE_SETTINGS_ENTRY || name.endsWith("/$NATIVE_SETTINGS_ENTRY") -> {
+                                        val limit = minOf(MAX_JSON_ENTRY_BYTES.toLong(), remaining).toInt()
+                                        val bytes = readBoundedBytes(zis, limit)
+                                            ?: return@withContext BackupImportSummary(false, errorMessage = "备份配置内容过大，已中止导入") to null
+                                        totalBytes += bytes.size
+                                        nativeJson = bytes.toString(Charsets.UTF_8)
+                                    }
+                                    name == LEGACY_INFO_ENTRY || name.endsWith("/$LEGACY_INFO_ENTRY") -> {
+                                        val limit = minOf(MAX_JSON_ENTRY_BYTES.toLong(), remaining).toInt()
+                                        val bytes = readBoundedBytes(zis, limit)
+                                            ?: return@withContext BackupImportSummary(false, errorMessage = "备份配置内容过大，已中止导入") to null
+                                        totalBytes += bytes.size
+                                        legacyJson = bytes.toString(Charsets.UTF_8)
+                                    }
+                                    name.contains("icon/", ignoreCase = true) -> {
+                                        val iconKey = name.substringAfterLast('/')
+                                        if (iconKey.isNotBlank()) {
+                                            val limit = minOf(MAX_ICON_ENTRY_BYTES.toLong(), remaining).toInt()
+                                            val bytes = readBoundedBytes(zis, limit)
+                                                ?: return@withContext BackupImportSummary(false, errorMessage = "备份文件解压体积超过限制，已中止导入") to null
+                                            totalBytes += bytes.size
+                                            if (bytes.isNotEmpty()) {
+                                                IconStorage.saveIconBytes(context, bytes, iconKey)?.let { saved ->
+                                                    savedIconPathByName[iconKey] = saved
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
+                        zis.closeEntry()
                     }
-                    zis.closeEntry()
                 }
-            }
 
-            // Persist extracted icons into IconStorage first
-            val savedIconPathByName = LinkedHashMap<String, String>()
-            for ((iconKey, bytes) in rawIcons) {
-                val path = IconStorage.saveIconBytes(context, bytes, iconKey)
-                if (path != null) {
-                    savedIconPathByName[iconKey] = path
+                when {
+                    nativeJson != null -> parseNativeSettingsJson(nativeJson, savedIconPathByName)
+                    legacyJson != null -> parseLegacyInfoJson(context, JSONObject(legacyJson), savedIconPathByName, currentSettings)
+                    else -> BackupImportSummary(false, errorMessage = "压缩包中未找到 info.json 或 miuix_settings.json") to null
                 }
-            }
-
-            when {
-                nativeJson != null -> parseNativeSettingsJson(nativeJson, savedIconPathByName)
-                legacyJson != null -> parseLegacyInfoJson(context, JSONObject(legacyJson), savedIconPathByName, currentSettings)
-                else -> BackupImportSummary(false, errorMessage = "压缩包中未找到 info.json 或 miuix_settings.json") to null
             }
         }.getOrElse { err ->
             BackupImportSummary(false, errorMessage = "导入失败：${err.message ?: err.javaClass.simpleName}") to null
@@ -524,12 +558,16 @@ object BackupManager {
         ) to updated
     }
 
-    private fun readZipEntryBytes(zis: ZipInputStream): ByteArray {
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray? {
+        if (maxBytes <= 0) return null
         val baos = ByteArrayOutputStream()
         val buf = ByteArray(16 * 1024)
+        var total = 0
         while (true) {
-            val n = zis.read(buf)
-            if (n <= 0) break
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
             baos.write(buf, 0, n)
         }
         return baos.toByteArray()

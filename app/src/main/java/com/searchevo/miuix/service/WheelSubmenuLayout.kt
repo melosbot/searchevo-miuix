@@ -318,25 +318,39 @@ internal object WheelSubmenuLayout {
         if (layout.orbs.isEmpty()) return PointerEvalResult(PiePointerZone.CANCEL_OUT_OF_RANGE, -1)
 
         // 1. Origin deadzone prevents accidental instant trigger right after expansion.
-        if (hypot((x - originX).toDouble(), (y - originY).toDouble()).toFloat() < armDistancePx) {
+        val odx = x - originX
+        val ody = y - originY
+        if (odx * odx + ody * ody < armDistancePx * armDistancePx) {
             return PointerEvalResult(PiePointerZone.CANCEL_OUT_OF_RANGE, -1)
         }
 
         // 2. Entry orb body + slight buffer ring acts strictly as a visual anchor and cancel zone in Level 2.
-        if (hypot((x - entryCx).toDouble(), (y - entryCy).toDouble()).toFloat() <= entryRadius * ENTRY_CANCEL_RADIUS_SCALE) {
+        val edx = x - entryCx
+        val edy = y - entryCy
+        val entryCancelR = entryRadius * ENTRY_CANCEL_RADIUS_SCALE
+        if (edx * edx + edy * edy <= entryCancelR * entryCancelR) {
             return PointerEvalResult(PiePointerZone.CANCEL_OUT_OF_RANGE, -1)
         }
 
-        // 3. Direct orb hit on child slots (no center quick search in Level 2).
+        // 3. Direct orb hit on child slots (no center quick search in Level 2, zero-alloc loop).
         val hitRadius = (layout.childDiameter / 2f) * CHILD_HIT_RADIUS_SCALE
-        val best = layout.orbs.minByOrNull { orb ->
-            hypot((x - orb.cx).toDouble(), (y - orb.cy).toDouble()).toFloat()
-        }?.takeIf { orb ->
-            hypot((x - orb.cx).toDouble(), (y - orb.cy).toDouble()).toFloat() <= hitRadius
+        val hitRadiusSq = hitRadius * hitRadius
+        var bestIndex = -1
+        var bestDistSq = Float.POSITIVE_INFINITY
+        val orbs = layout.orbs
+        for (i in orbs.indices) {
+            val orb = orbs[i]
+            val dx = x - orb.cx
+            val dy = y - orb.cy
+            val distSq = dx * dx + dy * dy
+            if (distSq < bestDistSq) {
+                bestDistSq = distSq
+                bestIndex = orb.index
+            }
         }
 
-        return if (best != null) {
-            PointerEvalResult(PiePointerZone.SLOT, best.index)
+        return if (bestIndex >= 0 && bestDistSq <= hitRadiusSq) {
+            PointerEvalResult(PiePointerZone.SLOT, bestIndex)
         } else {
             PointerEvalResult(PiePointerZone.CANCEL_OUT_OF_RANGE, -1)
         }

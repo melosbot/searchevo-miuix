@@ -1,7 +1,9 @@
 package com.searchevo.miuix.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
@@ -175,12 +177,16 @@ fun ShortcutsScreen(
 
     val appNames = remember(apps) { apps.associate { it.packageName to it.label } }
     var expandedPackages by rememberSaveable { mutableStateOf(emptySet<String>()) }
-    // Keep the priority of the first shortcut in each group. A URL or shell command has no publisher.
-    val shortcutGroups = remember(unpinnedShortcuts) {
+    // Precompute group metadata outside LazyColumn to keep scroll frames allocation-free.
+    val shortcutGroups = remember(unpinnedShortcuts, appNames) {
         unpinnedShortcuts.groupBy { shortcut ->
             if (shortcut.isShellShortcut || shortcut.packageName.isBlank()) "single:${shortcut.id}"
             else "app:${shortcut.packageName}"
-        }.values
+        }.values.map { group ->
+            val pkg = group.first().packageName
+            val publisher = if (group.size > 1) group.publisherLabel(appNames) else null
+            ShortcutGroupUi(pkg = pkg, publisher = publisher, items = group)
+        }
     }
     val filteredShortcuts = remember(availableShortcuts, shortcutQuery, settings.pinnedShortcutIds, settings.shortcutUsageCounts, appNames) {
         val q = shortcutQuery.trim()
@@ -210,6 +216,20 @@ fun ShortcutsScreen(
         }
     }
 
+    // Hoist the single GlassDropdownPopup out of Lazy items so recycling never kills it and Back dismisses it.
+    var activeItemMenu by remember { mutableStateOf<ShortcutItemMenuRequest?>(null) }
+    var menuVisible by remember { mutableStateOf(false) }
+    val menuMounted = remember { mutableStateOf(false) }
+    BackHandler(enabled = menuVisible) { menuVisible = false }
+
+    val openItemMenu: (ShortcutItemMenuRequest) -> Unit = { request ->
+        activeItemMenu = request
+        menuMounted.value = true
+        menuVisible = true
+    }
+
+    val barState = scrollBehavior.state
+    val onOverscroll: (Float) -> Unit = remember(barState) { { barState.overscrollOffset = it } }
     val cardModifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 12.dp)
@@ -225,7 +245,7 @@ fun ShortcutsScreen(
                 .widthIn(max = 780.dp)
                 .fillMaxSize()
                 .scrollEndHaptic()
-                .overScrollVertical(onOffsetChanged = { scrollBehavior.state.overscrollOffset = it })
+                .overScrollVertical(onOffsetChanged = onOverscroll)
                 .nestedScroll(scrollBehavior.nestedScrollConnection),
             overscrollEffect = null,
             contentPadding = PaddingValues(
@@ -406,7 +426,8 @@ fun ShortcutsScreen(
                                     icon = { EngineIcon(engine) },
                                     onClick = { onEditEngine(engine) },
                                     onClickLabel = stringResource(R.string.editor_engine_edit),
-                                    dragHandle = if (isReorderingEngines) dragHandle else null,
+                                    isReordering = isReorderingEngines,
+                                    dragHandle = dragHandle,
                                 ) {
                                     val switchLabel = stringResource(R.string.page_engine_enable, engine.name)
                                     Switch(
@@ -414,12 +435,12 @@ fun ShortcutsScreen(
                                         onCheckedChange = { onToggleEngine(engine, it) },
                                         modifier = Modifier.align(Alignment.CenterVertically).semantics { contentDescription = switchLabel },
                                     )
-                                    ItemActions(
-                                        backdrop = backdrop,
+                                    ItemActionsButton(
                                         name = engine.name,
                                         isPinned = isPinned,
                                         onTogglePin = { onTogglePinEngine(engine.id) },
                                         onAddToWheel = { onAddEngineToWheel(engine) },
+                                        onOpenMenu = openItemMenu,
                                     )
                                 }
                             }
@@ -538,7 +559,6 @@ fun ShortcutsScreen(
                                 modifier = Modifier.padding(vertical = 4.dp),
                             ) { shortcut, _, dragHandle ->
                                 ShortcutRowContent(
-                                    backdrop = backdrop,
                                     shortcut = shortcut,
                                     isPinned = true,
                                     isFrozen = !shortcut.isShellShortcut && repo.isAppFrozenCached(shortcut.packageName),
@@ -550,6 +570,7 @@ fun ShortcutsScreen(
                                     dragHandle = dragHandle,
                                     onAddToWheel = { onAddShortcutToWheel(shortcut) },
                                     onEdit = { onEditShortcut(shortcut) },
+                                    onOpenMenu = openItemMenu,
                                 )
                             }
                         }
@@ -589,15 +610,28 @@ fun ShortcutsScreen(
             }
 
             val searching = shortcutQuery.isNotBlank()
-            val groups = if (searching) listOf(filteredShortcuts) else shortcutGroups
-            for (group in groups) {
-                val headerSize = if (!searching && group.size > 1) 1 else 0
-                val publisher = if (headerSize == 0) null else group.publisherLabel(appNames)
+            val groups = if (searching) {
+                listOf(ShortcutGroupUi(pkg = "", publisher = null, items = filteredShortcuts))
+            } else {
+                shortcutGroups
+            }
+            for (groupUi in groups) {
+                val group = groupUi.items
+                val publisher = groupUi.publisher
+                val headerSize = if (publisher != null) 1 else 0
                 if (publisher != null) {
-                    val pkg = group.first().packageName
+                    val pkg = groupUi.pkg
                     val expanded = pkg in expandedPackages
                     item(key = "sc_group:$pkg", contentType = "shortcut_group") {
-                        GroupedCardItemContainer(index = 0, totalCount = if (expanded) group.size + 1 else 1) {
+                        GroupedCardItemContainer(
+                            index = 0,
+                            totalCount = if (expanded) group.size + 1 else 1,
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = null,
+                                fadeOutSpec = null,
+                                placementSpec = folmeSpring(0.92f, 0.24f),
+                            ),
+                        ) {
                             ShortcutGroupHeader(pkg, publisher, group.size, expanded) {
                                 expandedPackages = if (expanded) expandedPackages - pkg else expandedPackages + pkg
                             }
@@ -610,9 +644,16 @@ fun ShortcutsScreen(
                     key = { _, sc -> "sc:${sc.id}" },
                     contentType = { _, _ -> "shortcut_row" },
                 ) { index, shortcut ->
-                    GroupedCardItemContainer(index = index + headerSize, totalCount = group.size + headerSize) {
+                    GroupedCardItemContainer(
+                        index = index + headerSize,
+                        totalCount = group.size + headerSize,
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = GlassMotion.fadeIn(),
+                            placementSpec = folmeSpring(0.92f, 0.24f),
+                            fadeOutSpec = GlassMotion.fadeOut(),
+                        ),
+                    ) {
                         ShortcutRowContent(
-                            backdrop = backdrop,
                             shortcut = shortcut,
                             publisher = publisher,
                             isPinned = shortcut.id in pinnedShortcutSet,
@@ -624,13 +665,65 @@ fun ShortcutsScreen(
                             dragHandle = null,
                             onAddToWheel = { onAddShortcutToWheel(shortcut) },
                             onEdit = { onEditShortcut(shortcut) },
+                            onOpenMenu = openItemMenu,
                         )
                     }
                 }
             }
         }
+
+        val menu = activeItemMenu
+        if (menuMounted.value && menu != null) {
+            PopupLayout(
+                visible = menuMounted,
+                enableWindowDim = false,
+                enableBackHandler = false,
+                enterTransition = EnterTransition.None,
+                exitTransition = ExitTransition.None,
+                enableTouchBlocking = menuVisible,
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    val guardedItems = remember(menu, menuVisible) {
+                        menu.items.map { item ->
+                            item.copy(
+                                onClick = {
+                                    if (menuVisible) {
+                                        menuVisible = false
+                                        item.onClick?.invoke()
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    GlassDropdownPopup(
+                        entry = DropdownEntry(guardedItems),
+                        show = menuVisible,
+                        onDismissRequest = { menuVisible = false },
+                        onDismissFinished = {
+                            if (!menuVisible) {
+                                menuMounted.value = false
+                                activeItemMenu = null
+                            }
+                        },
+                        anchorBounds = menu.anchorBounds,
+                        backdrop = backdrop,
+                    )
+                }
+            }
+        }
     }
 }
+
+private data class ShortcutGroupUi(
+    val pkg: String,
+    val publisher: String?,
+    val items: List<AppShortcutItem>,
+)
+
+private data class ShortcutItemMenuRequest(
+    val anchorBounds: Rect,
+    val items: List<DropdownItem>,
+)
 
 private fun List<AppShortcutItem>.publisherLabel(appNames: Map<String, String>): String {
     val pkg = first().packageName
@@ -650,12 +743,18 @@ private fun ShortcutGroupHeader(packageName: String, label: String, count: Int, 
                 style = MiuixTheme.textStyles.body2,
                 modifier = Modifier.padding(end = 12.dp),
             )
-            EvoSymbolIcon(
-                symbol = if (expanded) MiuixIcons.Symbol.CollapseList else MiuixIcons.Symbol.ExpandList,
-                contentDescription = null,
-                tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                size = EvoIcons.SizeRow,
-            )
+            AnimatedContent(
+                targetState = expanded,
+                transitionSpec = { fadeIn(GlassMotion.fadeIn()) togetherWith fadeOut(GlassMotion.fadeOut()) },
+                label = "groupExpandIcon",
+            ) { isExpanded ->
+                EvoSymbolIcon(
+                    symbol = if (isExpanded) MiuixIcons.Symbol.CollapseList else MiuixIcons.Symbol.ExpandList,
+                    contentDescription = null,
+                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                    size = EvoIcons.SizeRow,
+                )
+            }
         },
         insideMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         onClick = toggle,
@@ -668,7 +767,6 @@ private fun ShortcutGroupHeader(packageName: String, label: String, count: Int, 
 
 @Composable
 private fun ShortcutRowContent(
-    backdrop: Backdrop?,
     shortcut: AppShortcutItem,
     publisher: String? = null,
     isPinned: Boolean,
@@ -681,6 +779,7 @@ private fun ShortcutRowContent(
     dragHandle: (@Composable () -> Unit)?,
     onAddToWheel: () -> Unit,
     onEdit: () -> Unit,
+    onOpenMenu: (ShortcutItemMenuRequest) -> Unit,
 ) {
     val subtitle = listOfNotNull(
         when {
@@ -705,15 +804,16 @@ private fun ShortcutRowContent(
         },
         onClick = onLaunch,
         onClickLabel = stringResource(R.string.page_launch_shortcut),
-        dragHandle = if (isReordering) dragHandle else null,
+        isReordering = isReordering,
+        dragHandle = dragHandle,
     ) {
-        ItemActions(
-            backdrop = backdrop,
+        ItemActionsButton(
             name = shortcut.name,
             isPinned = isPinned,
             onTogglePin = onTogglePin,
             onAddToWheel = onAddToWheel,
             onEdit = onEdit,
+            onOpenMenu = onOpenMenu,
         )
     }
 }
@@ -773,14 +873,27 @@ private fun ManagedRow(
     icon: @Composable () -> Unit,
     onClick: () -> Unit,
     onClickLabel: String,
+    isReordering: Boolean = false,
     dragHandle: (@Composable () -> Unit)?,
     actions: @Composable RowScope.() -> Unit,
 ) {
+    val reorderActive = isReordering && dragHandle != null
     BasicComponent(
         startAction = icon,
-        endActions = { if (dragHandle != null) dragHandle() else actions() },
+        endActions = {
+            AnimatedVisibility(
+                visible = !reorderActive,
+                enter = fadeIn(GlassMotion.fadeIn()),
+                exit = fadeOut(GlassMotion.fadeOut()),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    actions()
+                }
+            }
+            dragHandle?.invoke()
+        },
         insideMargin = PaddingValues(start = 16.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
-        onClick = if (dragHandle == null) onClick else null,
+        onClick = if (!reorderActive) onClick else null,
         role = Role.Button,
         onClickLabel = onClickLabel,
     ) {
@@ -788,7 +901,7 @@ private fun ManagedRow(
             text = name,
             style = MiuixTheme.textStyles.body1,
             fontWeight = FontWeight.Medium,
-            maxLines = if (dragHandle == null) 2 else 1,
+            maxLines = if (!reorderActive) 2 else 1,
             overflow = TextOverflow.Ellipsis,
         )
         if (summary.isNotBlank()) {
@@ -796,7 +909,7 @@ private fun ManagedRow(
                 text = summary,
                 style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = if (dragHandle == null) 2 else 1,
+                maxLines = if (!reorderActive) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -804,21 +917,26 @@ private fun ManagedRow(
 }
 
 @Composable
-private fun ItemActions(
-    backdrop: Backdrop?,
+private fun ItemActionsButton(
     name: String,
     isPinned: Boolean,
     onTogglePin: () -> Unit,
     onAddToWheel: () -> Unit,
     onEdit: (() -> Unit)? = null,
+    onOpenMenu: (ShortcutItemMenuRequest) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    val mounted = remember { mutableStateOf(false) }
     var bounds by remember { mutableStateOf(Rect.Zero) }
+    val editText = stringResource(R.string.editor_shortcut_edit)
+    val pinText = stringResource(if (isPinned) R.string.editor_app_unpin else R.string.editor_app_pin)
+    val wheelText = stringResource(R.string.app_add_wheel)
     IconButton(
         onClick = {
-            mounted.value = true
-            expanded = true
+            val items = listOfNotNull(
+                if (onEdit != null) DropdownItem(text = editText, onClick = onEdit) else null,
+                DropdownItem(text = pinText, onClick = onTogglePin),
+                DropdownItem(text = wheelText, onClick = onAddToWheel),
+            )
+            onOpenMenu(ShortcutItemMenuRequest(anchorBounds = bounds, items = items))
         },
         modifier = Modifier.onGloballyPositioned { bounds = it.boundsInWindow() },
     ) {
@@ -828,35 +946,6 @@ private fun ItemActions(
             tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
             size = EvoIcons.SizeAction,
         )
-    }
-    if (!mounted.value) return
-    val items = listOfNotNull(
-        if (onEdit != null) DropdownItem(text = stringResource(R.string.editor_shortcut_edit), onClick = onEdit) else null,
-        DropdownItem(
-            text = stringResource(if (isPinned) R.string.editor_app_unpin else R.string.editor_app_pin),
-            onClick = onTogglePin,
-        ),
-        DropdownItem(text = stringResource(R.string.app_add_wheel), onClick = onAddToWheel),
-    )
-    // Keep the anchor in the list, but draw the menu in the root host outside the page recording.
-    PopupLayout(
-        visible = mounted,
-        enableWindowDim = false,
-        enableBackHandler = false,
-        enterTransition = EnterTransition.None,
-        exitTransition = ExitTransition.None,
-        enableTouchBlocking = expanded,
-    ) {
-        Box(Modifier.fillMaxSize()) {
-            GlassDropdownPopup(
-                entry = DropdownEntry(items),
-                show = expanded,
-                onDismissRequest = { expanded = false },
-                onDismissFinished = { if (!expanded) mounted.value = false },
-                anchorBounds = bounds,
-                backdrop = backdrop,
-            )
-        }
     }
 }
 

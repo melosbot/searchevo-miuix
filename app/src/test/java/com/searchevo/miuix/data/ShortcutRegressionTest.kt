@@ -144,7 +144,13 @@ class ShortcutRegressionTest {
     @Test
     fun `alipay payment template uses its component and extras`() = runBlocking {
         val component = registerActivity("com.eg.android.AlipayGphone", "FastStartActivity", exported = true)
-        val template = DefaultPresets.shortcutTemplates.first { it.id == "tpl_alipay_pay" }
+        val template = AppShortcutItem(
+            id = "tpl_alipay_pay",
+            name = "支付宝付款码",
+            category = "支付宝",
+            packageName = "com.eg.android.AlipayGphone",
+            uri = "alipayss://platformapi/startapp?appId=20000056&source=shortcut#Intent;component=com.eg.android.AlipayGphone/.FastStartActivity;B.directly=true;B.fromDesktop=true;end",
+        )
         val repository = SearchRepository(app, SettingsStore(app))
 
         assertTrue(repository.launchShortcut(template).isLaunched)

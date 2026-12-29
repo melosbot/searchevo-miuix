@@ -2,6 +2,7 @@ package com.searchevo.miuix.ui.components
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -11,12 +12,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,7 +34,9 @@ import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +81,7 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import top.yukonga.miuix.kmp.glass.GlassCard
 import top.yukonga.miuix.kmp.glass.GlassDialog
@@ -83,7 +89,6 @@ import top.yukonga.miuix.kmp.glass.GlassDialogButton
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.glass.GlassScrollableTabRow
 import top.yukonga.miuix.kmp.glass.GlassSegmentedTabRow
-import top.yukonga.miuix.kmp.glass.GlassTabRow
 import top.yukonga.miuix.kmp.glass.GlassTabRowDefaults
 import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.glass.GlassTextFieldDefaults
@@ -91,14 +96,18 @@ import top.yukonga.miuix.kmp.layout.DialogMotion
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollHorizontal
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.window.WindowDialog
 
-// GlassBottomSheet owns the horizontal gutter, top inset and IME. Consume only residual safe insets.
+// GlassBottomSheet owns the horizontal gutter, top inset and IME. Exclude IME here per rc07.
 @Composable
 internal fun Modifier.editorSheetBody(padding: PaddingValues): Modifier = fillMaxWidth()
     .padding(padding)
-    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+    .windowInsetsPadding(
+        WindowInsets.systemBars.union(WindowInsets.displayCutout)
+            .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+    )
 
 @Composable
 fun SheetGlassTabRow(
@@ -121,17 +130,19 @@ fun SheetGlassTabRow(
         val tabWidth = labelWidth + GlassTabRowDefaults.TabPaddingHorizontal * 2
         val required = tabWidth * tabs.size + GlassTabRowDefaults.TabGap * (tabs.size - 1)
         when {
-            maxWidth < required -> GlassScrollableTabRow(
-                tabs = tabs,
-                selectedIndex = selectedIndex,
-                onSelect = onSelect,
-                backdrop = backdrop,
-                surfaceAlpha = if (backdrop == null) 0f else 1f,
-                height = height,
-                tabGap = 8.dp,
-                minTabWidth = (maxWidth - 8.dp * (tabs.size - 1)) / tabs.size,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            maxWidth < required -> CompositionLocalProvider(LocalOverscrollFactory provides null) {
+                GlassScrollableTabRow(
+                    tabs = tabs,
+                    selectedIndex = selectedIndex,
+                    onSelect = onSelect,
+                    backdrop = backdrop,
+                    surfaceAlpha = if (backdrop == null) 0f else 1f,
+                    height = height,
+                    tabGap = 8.dp,
+                    minTabWidth = (maxWidth - 8.dp * (tabs.size - 1)) / tabs.size,
+                    modifier = Modifier.fillMaxWidth().overScrollHorizontal(),
+                )
+            }
             backdrop != null -> GlassSegmentedTabRow(
                 tabs = tabs,
                 selectedIndex = selectedIndex,
@@ -140,12 +151,13 @@ fun SheetGlassTabRow(
                 height = height,
                 modifier = Modifier.fillMaxWidth(),
             )
-            else -> GlassTabRow(
+            else -> GlassSegmentedTabRow(
                 tabs = tabs,
                 selectedIndex = selectedIndex,
                 onSelect = onSelect,
-                backdrop = null,
+                backdrop = rememberLayerBackdrop(),
                 surfaceAlpha = 0f,
+                shadow = null,
                 height = height,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -295,6 +307,7 @@ fun EditorDialogActionRow(
     onConfirm: () -> Unit,
     confirmText: String = stringResource(R.string.editor_save),
     onDelete: (() -> Unit)? = null,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -309,12 +322,14 @@ fun EditorDialogActionRow(
             EditorActionButton(
                 text = stringResource(R.string.editor_cancel),
                 onClick = onCancel,
+                enabled = enabled,
                 modifier = Modifier.weight(1f),
             )
             EditorActionButton(
                 text = confirmText,
                 onClick = onConfirm,
                 role = GlassDialogButtonRole.Primary,
+                enabled = enabled,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -560,6 +575,7 @@ internal fun EditorForm(
     innerPadding: PaddingValues,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val focus = LocalFocusManager.current
@@ -572,6 +588,7 @@ internal fun EditorForm(
             content()
         }
         EditorDialogActionRow(
+            enabled = enabled,
             onCancel = {
                 focus.clearFocus()
                 onDismiss()
@@ -587,7 +604,13 @@ internal fun EditorForm(
 // rc07 GlassTextField doesn't provide a secure input mode. Keep its tokens and use Foundation's
 // secure editor rather than just drawing bullets over a field that still permits copying.
 @Composable
-private fun CredentialField(state: TextFieldState, label: String, imeAction: ImeAction, modifier: Modifier = Modifier) {
+private fun CredentialField(
+    state: TextFieldState,
+    label: String,
+    imeAction: ImeAction,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
     val colors = GlassTextFieldDefaults.textFieldColors()
     val radius = GlassTextFieldDefaults.CornerRadius
     val margin = GlassTextFieldDefaults.InsideMargin
@@ -595,6 +618,7 @@ private fun CredentialField(state: TextFieldState, label: String, imeAction: Ime
     EditorNote(label)
     BasicSecureTextField(
         state = state,
+        enabled = enabled,
         textObfuscationMode = TextObfuscationMode.Hidden,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = imeAction),
         textStyle = MiuixTheme.textStyles.main.copy(color = MiuixTheme.colorScheme.onSurface),
@@ -631,7 +655,16 @@ fun DualFieldCredentialDialog(
         val requester = remember { FocusRequester() }
         var attempted by remember { mutableStateOf(false) }
         val incomplete = first.text.isBlank() != second.text.isBlank()
-        LaunchedEffect(show) { if (show) requester.requestFocus() }
+        // Re-initialize from persisted values and clear stale errors on every explicit open.
+        LaunchedEffect(show) {
+            if (show) {
+                first.setTextAndPlaceCursorAtEnd(firstValue)
+                second.setTextAndPlaceCursorAtEnd(secondValue)
+                attempted = false
+                withFrameNanos { }
+                requester.requestFocus()
+            }
+        }
         Column(
             modifier = Modifier.fillMaxWidth().panelScroll(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -643,10 +676,11 @@ fun DualFieldCredentialDialog(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
             )
-            CredentialField(first, firstLabel, ImeAction.Next, Modifier.focusRequester(requester))
-            CredentialField(second, secondLabel, ImeAction.Done)
+            CredentialField(first, firstLabel, ImeAction.Next, enabled = show, Modifier.focusRequester(requester))
+            CredentialField(second, secondLabel, ImeAction.Done, enabled = show)
             if (attempted && incomplete) EditorNote(stringResource(R.string.editor_credentials_incomplete), isError = true)
             EditorDialogActionRow(
+                enabled = show,
                 modifier = Modifier.padding(top = 16.dp),
                 onCancel = onDismiss,
                 onConfirm = {
@@ -703,6 +737,7 @@ fun EngineEditorDialog(
         val invalidUrl = url.isEmpty() || url.missingWebHost()
         EditorForm(
             innerPadding = innerPadding,
+            enabled = show,
             onDismiss = onDismiss,
             onConfirm = {
                 if (name.isEmpty() || invalidUrl || tagError != null) {
@@ -840,6 +875,7 @@ fun ShortcutEditorDialog(
         val invalidTarget = if (isShell) command.isEmpty() else uri.isEmpty() || uri.missingWebHost()
         EditorForm(
             innerPadding = innerPadding,
+            enabled = show,
             onDismiss = onDismiss,
             onConfirm = {
                 if (name.isEmpty() || invalidTarget) {

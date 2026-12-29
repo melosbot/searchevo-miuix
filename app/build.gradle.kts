@@ -22,9 +22,8 @@ android {
         ndk {
             abiFilters += "arm64-v8a"
         }
-
-        vectorDrawables {
-            useSupportLibrary = true
+        androidResources {
+            localeFilters += listOf("en", "zh", "zh-rCN")
         }
     }
 
@@ -103,6 +102,7 @@ android {
             useLegacyPackaging = true
         }
         resources {
+            excludes += "DebugProbesKt.bin"
             merges += "/META-INF/{AL2.0,LGPL2.1,LICENSE*,NOTICE*}"
         }
     }
@@ -112,7 +112,6 @@ dependencies {
     "tinyImplementation"(project(":ppocr-sdk"))
     "fullImplementation"(project(":ppocr-sdk"))
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.appcompat)
     implementation(libs.androidx.browser)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.ktx)

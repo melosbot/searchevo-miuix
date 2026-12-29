@@ -4,8 +4,15 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,11 +23,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -28,7 +37,9 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,14 +65,17 @@ import com.searchevo.miuix.ui.components.disableOverlayWindowTransition
 import com.searchevo.miuix.ui.components.panelScroll
 import com.searchevo.miuix.ui.theme.SearchEvoTheme
 import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.glass.GlassMotion
 import top.yukonga.miuix.kmp.glass.GlassScrollableTabRow
 import top.yukonga.miuix.kmp.layout.SheetMotion
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollHorizontal
 import top.yukonga.miuix.kmp.window.WindowBottomSheet
 
 /**
@@ -81,10 +95,12 @@ class TranslateActivity : ComponentActivity() {
         consumeIntent(intent)
 
         setContent {
-            val settings by SearchEvoApp.instance.settingsStore.settingsFlow
-                .collectAsStateWithLifecycle(initialValue = UserSettings())
+            val store = SearchEvoApp.instance.settingsStore
+            val settings by store.settingsFlow
+                .collectAsStateWithLifecycle(initialValue = store.currentSnapshot() ?: UserSettings())
 
             SearchEvoTheme(themeMode = settings.themeMode, syncSystemBars = false) {
+                BackHandler(enabled = !showSheet) {}
                 WindowBottomSheet(
                     show = showSheet,
                     title = "谷歌翻译",
@@ -216,7 +232,10 @@ private fun TranslateSheetContent(
                 skipNextDebounce = true
                 inputState.setTextAndPlaceCursorAtEnd(incomingText)
             }
-            if (inputState.text.isBlank() && inputFocus.requestFocus()) keyboard?.show()
+            if (inputState.text.isBlank()) {
+                withFrameNanos { }
+                if (show && inputFocus.requestFocus()) keyboard?.show()
+            }
         }
         TextField(
             modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
@@ -227,23 +246,29 @@ private fun TranslateSheetContent(
         )
 
         val autoLabel = stringResource(R.string.window_auto_language)
-        GlassScrollableTabRow(
-            tabs = TranslateTargetLang.entries.map { if (it == TranslateTargetLang.AUTO) autoLabel else it.label },
-            selectedIndex = targetLang.ordinal,
-            onSelect = { index ->
-                if (show && targetLang.ordinal != index) {
-                    skipNextDebounce = true
-                    targetLang = TranslateTargetLang.entries[index]
-                }
-            },
-            // This Window has no in-app background to sample.
-            backdrop = null,
-            surfaceAlpha = 0f,
-            shadow = null,
-            height = 48.dp,
-            minTabWidth = 60.dp,
-            tabGap = 8.dp,
-        )
+        val langTabs = remember(autoLabel) {
+            TranslateTargetLang.entries.map { if (it == TranslateTargetLang.AUTO) autoLabel else it.label }
+        }
+        CompositionLocalProvider(LocalOverscrollFactory provides null) {
+            GlassScrollableTabRow(
+                tabs = langTabs,
+                selectedIndex = targetLang.ordinal,
+                onSelect = { index ->
+                    if (show && targetLang.ordinal != index) {
+                        skipNextDebounce = true
+                        targetLang = TranslateTargetLang.entries[index]
+                    }
+                },
+                // This Window has no in-app background to sample.
+                backdrop = null,
+                surfaceAlpha = 0f,
+                shadow = null,
+                height = 48.dp,
+                minTabWidth = 60.dp,
+                tabGap = 8.dp,
+                modifier = Modifier.fillMaxWidth().overScrollHorizontal(),
+            )
+        }
 
         val resolvedTargetCode = if (currentInput.isNotBlank()) {
             GoogleTranslateClient.resolveTargetCode(currentInput.trim(), targetLang)
@@ -252,7 +277,9 @@ private fun TranslateSheetContent(
         }
 
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(folmeSpring(damping = 0.92f, response = 0.26f)),
             insideMargin = PaddingValues(14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -281,27 +308,37 @@ private fun TranslateSheetContent(
                     )
                 }
 
-                Box(
+                val resultStateKey = when {
+                    currentInput.isBlank() -> "empty"
+                    isLoading && currentResult == null -> "loading"
+                    errorMessage != null -> "error"
+                    currentResult != null -> "result"
+                    else -> "idle"
+                }
+                AnimatedContent(
+                    targetState = resultStateKey,
+                    transitionSpec = { fadeIn(GlassMotion.fadeIn()) togetherWith fadeOut(GlassMotion.fadeOut()) },
+                    label = "translateResult",
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 56.dp),
-                ) {
-                    when {
-                        currentInput.isBlank() -> {
+                ) { phase ->
+                    when (phase) {
+                        "empty" -> {
                             Text(
                                 text = "输入文本或粘贴剪贴板内容即可直出译文，无需打开浏览器。",
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             )
                         }
-                        isLoading && currentResult == null -> {
+                        "loading" -> {
                             Text(
                                 text = "正在请求谷歌翻译接口…",
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                             )
                         }
-                        errorMessage != null -> {
+                        "error" -> {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     text = errorMessage.orEmpty(),
@@ -318,15 +355,17 @@ private fun TranslateSheetContent(
                                 )
                             }
                         }
-                        currentResult != null -> {
+                        "result" -> {
+                            val translated = currentResult?.translatedText.orEmpty()
                             SelectionContainer {
                                 Text(
-                                    text = currentResult.translatedText,
+                                    text = translated,
                                     style = MiuixTheme.textStyles.body1,
                                     color = MiuixTheme.colorScheme.onSurfaceContainer,
                                 )
                             }
                         }
+                        else -> Box(Modifier.fillMaxWidth())
                     }
                 }
             }
@@ -376,10 +415,13 @@ private fun TranslateSheetLayout(
     body: @Composable ColumnScope.() -> Unit,
     actions: @Composable RowScope.() -> Unit,
 ) {
-    // WindowBottomSheet has already reserved the header and IME. Use only the remaining space.
+    // WindowBottomSheet has already reserved the header and IME. Exclude IME here.
     BoxWithConstraints(
         Modifier.fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
+            .windowInsetsPadding(
+                WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+            ),
     ) {
         val pinActions = maxHeight >= 160.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
         val scroll = rememberScrollState()

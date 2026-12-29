@@ -87,6 +87,13 @@ class PaddleOCR private constructor(
         return recognizeResult { engine.run(imageBytes) }
     }
 
+    suspend fun recognizeRgba(rgbaBytes: ByteArray, width: Int, height: Int): OCRRunResult {
+        if (width <= 0 || height <= 0 || rgbaBytes.size.toLong() < width.toLong() * height.toLong() * 4L) {
+            throw OCRError.InvalidImage()
+        }
+        return recognizeResult { engine.runRgba(rgbaBytes, width, height) }
+    }
+
     private suspend fun recognizeResult(runEngine: () -> OCREngineResult): OCRRunResult {
         return withContext(Dispatchers.IO) {
             val result = runEngine()

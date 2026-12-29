@@ -1,5 +1,6 @@
 package com.searchevo.miuix.ui.screens
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,12 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -29,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -39,9 +39,12 @@ import com.searchevo.miuix.SearchEvoApp
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.UserSettings
 import com.searchevo.miuix.data.sortedEnabledEngines
+import com.searchevo.miuix.ui.components.EngineItemChip
 import com.searchevo.miuix.ui.components.EvoIcons
 import com.searchevo.miuix.ui.components.EvoSymbolIcon
 import com.searchevo.miuix.ui.components.JiebaTokenFlow
+import com.searchevo.miuix.ui.components.SegmentModeToggle
+import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -78,7 +81,7 @@ fun ToolsScreen(
     onReadClipboard: () -> String,
 ) {
     val quickTextState = rememberTextFieldState()
-    val quickText = quickTextState.text.toString()
+    val quickText by remember { derivedStateOf { quickTextState.text.toString() } }
     val singleChar = settings.jiebaSingleCharMode
     var tokens by remember(quickText, singleChar) { mutableStateOf<List<String>>(emptyList()) }
     val selectedIndices = remember(quickText, singleChar) { mutableStateListOf<Int>() }
@@ -90,11 +93,15 @@ fun ToolsScreen(
         tokens = SearchEvoApp.instance.jiebaSegmenter.segment(quickText, singleChar)
     }
 
-    val chosenText = remember(tokens, selectedIndices.toList(), quickText) {
-        if (selectedIndices.isEmpty()) quickText.trim()
-        else selectedIndices.sorted().mapNotNull { tokens.getOrNull(it) }.joinToString("")
+    val chosenText by remember(tokens, quickText) {
+        derivedStateOf {
+            if (selectedIndices.isEmpty()) quickText.trim()
+            else selectedIndices.sorted().mapNotNull { tokens.getOrNull(it) }.joinToString("")
+        }
     }
 
+    val barState = scrollBehavior.state
+    val onOverscroll: (Float) -> Unit = remember(barState) { { barState.overscrollOffset = it } }
     val cardModifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 12.dp)
@@ -110,7 +117,7 @@ fun ToolsScreen(
                 .widthIn(max = 780.dp)
                 .fillMaxSize()
                 .scrollEndHaptic()
-                .overScrollVertical(onOffsetChanged = { scrollBehavior.state.overscrollOffset = it })
+                .overScrollVertical(onOffsetChanged = onOverscroll)
                 .nestedScroll(scrollBehavior.nestedScrollConnection),
             overscrollEffect = null,
             contentPadding = PaddingValues(
@@ -160,7 +167,7 @@ fun ToolsScreen(
                         )
                     }
                     IconButton(
-                        onClick = { onOpenFullJieba(quickText) },
+                        onClick = { onOpenFullJieba(quickTextState.text.toString()) },
                         minWidth = 48.dp,
                         minHeight = 48.dp,
                     ) {
@@ -175,6 +182,9 @@ fun ToolsScreen(
             }
 
             item(key = "jieba_card", contentType = "card") {
+                val smartLabel = stringResource(R.string.window_smart_segment)
+                val charLabel = stringResource(R.string.window_split_characters)
+                val modeTabs = remember(smartLabel, charLabel) { listOf(smartLabel, charLabel) }
                 Card(modifier = cardModifier) {
                     Column(
                         modifier = Modifier.padding(12.dp),
@@ -187,7 +197,7 @@ fun ToolsScreen(
                             cornerRadius = 12.dp,
                             lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 2, maxHeightInLines = 4),
                             modifier = Modifier.fillMaxWidth(),
-                            trailingIcon = if (quickText.isNotEmpty()) {
+                            trailingIcon = if (quickTextState.text.isNotEmpty()) {
                                 {
                                     ClearAction(stringResource(R.string.page_clear_input)) {
                                         quickTextState.setTextAndPlaceCursorAtEnd("")
@@ -196,23 +206,14 @@ fun ToolsScreen(
                             } else null,
                         )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth().selectableGroup(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            listOf(false, true).forEach { byCharacter ->
-                                val active = byCharacter == singleChar
-                                TextButton(
-                                    text = stringResource(if (byCharacter) R.string.window_split_characters else R.string.window_smart_segment),
-                                    onClick = { if (!active) onToggleSingleChar(byCharacter) },
-                                    modifier = Modifier.weight(1f).semantics { selected = active },
-                                    colors = if (active) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
-                                    textStyle = if (active) MiuixTheme.textStyles.headline2 else MiuixTheme.textStyles.body1,
-                                    minHeight = 48.dp,
-                                    insideMargin = PaddingValues(8.dp),
-                                )
-                            }
-                        }
+                        SegmentModeToggle(
+                            tabs = modeTabs,
+                            selectedIndex = if (singleChar) 1 else 0,
+                            onSelect = { index ->
+                                val byCharacter = index == 1
+                                if (byCharacter != singleChar) onToggleSingleChar(byCharacter)
+                            },
+                        )
                     }
                 }
             }
@@ -223,7 +224,9 @@ fun ToolsScreen(
                         text = stringResource(R.string.page_tokens, tokens.size),
                         modifier = Modifier.semantics { heading() },
                     )
-                    Card(modifier = cardModifier) {
+                    Card(
+                        modifier = cardModifier.animateContentSize(folmeSpring(damping = 0.92f, response = 0.26f)),
+                    ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -283,13 +286,14 @@ fun ToolsScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     enabledEngines.forEach { engine ->
-                                        TextButton(
-                                            text = engine.name,
-                                            onClick = { onSearchEngine(engine, chosenText) },
-                                            enabled = chosenText.isNotBlank(),
-                                            minHeight = 48.dp,
-                                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                            textStyle = MiuixTheme.textStyles.body1,
+                                        EngineItemChip(
+                                            engine = engine,
+                                            displayMode = settings.engineDisplayMode,
+                                            containerColor = MiuixTheme.colorScheme.secondaryContainer,
+                                            contentColor = MiuixTheme.colorScheme.onSecondaryContainer,
+                                            onClick = {
+                                                if (chosenText.isNotBlank()) onSearchEngine(engine, chosenText)
+                                            },
                                         )
                                     }
                                 }

@@ -87,14 +87,17 @@ class DetectionEngine(
         )
         val postprocessMs = System.currentTimeMillis() - postStart
 
-        // 概率图统计:0 框时用于区分"模型输出异常"与"阈值/过滤误杀"
-        var sum = 0.0
+        // 仅在 0 框时扫描概率图统计,避免每次正常识别多遍历 ~200 万浮点。
         var max = 0.0f
-        for (v in outputData) {
-            sum += v
-            if (v > max) max = v
+        var mapMean = 0.0f
+        if (boxes.isEmpty() && outputData.isNotEmpty()) {
+            var sum = 0.0
+            for (v in outputData) {
+                sum += v
+                if (v > max) max = v
+            }
+            mapMean = (sum / outputData.size).toFloat()
         }
-        val mapMean = if (outputData.isEmpty()) 0.0f else (sum / outputData.size).toFloat()
 
         return DetectionResult(
             boxes = boxes,

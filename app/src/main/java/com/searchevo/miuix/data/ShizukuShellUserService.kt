@@ -5,12 +5,16 @@ import androidx.annotation.Keep
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 internal object ShizukuShellProtocol {
     const val KEY_STATUS = "status"
     const val KEY_EXIT_CODE = "exit_code"
     const val KEY_OUTPUT = "output"
+    const val KEY_TOAST_MESSAGE = "toast_message"
+    const val KEY_TOAST_LONG = "toast_long"
+    const val KEY_CUSTOM_TAB_URL = "custom_tab_url"
 
     const val STATUS_SUCCESS = 0
     const val STATUS_FAILED = 1
@@ -36,7 +40,9 @@ class ShizukuShellUserService : IShizukuShellService.Stub() {
 
         var process: Process? = null
         var drainThread: Thread? = null
-        val output = StringBuilder()
+        val output = StringBuffer()
+        val lastToast = AtomicReference<Pair<String, Boolean>?>(null)
+        val lastCustomTab = AtomicReference<String?>(null)
         try {
             process = ProcessBuilder("sh", "-c", trimmed)
                 .redirectErrorStream(true)
@@ -48,6 +54,9 @@ class ShizukuShellUserService : IShizukuShellService.Stub() {
                     BufferedReader(InputStreamReader(input, Charsets.UTF_8), 4096).use { reader ->
                         while (true) {
                             val line = reader.readLine() ?: break
+                            // Parse directives across the full stream even after bounded output capture fills up.
+                            ShellToastDirective.parseLine(line)?.let(lastToast::set)
+                            ShellCustomTabDirective.parseLine(line)?.let(lastCustomTab::set)
                             if (remaining > 0) {
                                 val take = minOf(line.length, remaining)
                                 output.append(line, 0, take).append('\n')
@@ -85,6 +94,13 @@ class ShizukuShellUserService : IShizukuShellService.Stub() {
             drainThread?.join(150L)
         }
         result.putString(ShizukuShellProtocol.KEY_OUTPUT, output.toString())
+        lastToast.get()?.let { (msg, isLong) ->
+            result.putString(ShizukuShellProtocol.KEY_TOAST_MESSAGE, msg)
+            result.putBoolean(ShizukuShellProtocol.KEY_TOAST_LONG, isLong)
+        }
+        lastCustomTab.get()?.let { url ->
+            result.putString(ShizukuShellProtocol.KEY_CUSTOM_TAB_URL, url)
+        }
         return result
     }
 

@@ -38,6 +38,21 @@ object BitmapUtils {
         return bitmapToMat(bitmap, Imgproc.COLOR_RGBA2BGR)
     }
 
+    fun rgbaBytesToBGRMat(rgbaBytes: ByteArray, width: Int, height: Int): Mat {
+        val rgba = Mat(height, width, CvType.CV_8UC4)
+        val dst = Mat()
+        return try {
+            rgba.put(0, 0, rgbaBytes)
+            Imgproc.cvtColor(rgba, dst, Imgproc.COLOR_RGBA2BGR)
+            dst
+        } catch (t: Throwable) {
+            dst.release()
+            throw t
+        } finally {
+            rgba.release()
+        }
+    }
+
     fun bitmapToRGBMat(bitmap: Bitmap): Mat {
         return bitmapToMat(bitmap, Imgproc.COLOR_RGBA2RGB)
     }

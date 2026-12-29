@@ -10,20 +10,27 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.captionBar
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
@@ -32,11 +39,13 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -86,11 +95,17 @@ class SettingsActivity : ComponentActivity() {
             val workerActive by PaddleOcrEngine.workerActive.collectAsStateWithLifecycle()
 
             CopyEvoMiuixTheme(themeMode = prefs.themeMode) {
-                // Host menus outside the recording of the page and its top bar.
-                Scaffold(containerColor = Color.Transparent, contentWindowInsets = WindowInsets(0)) { _ ->
+                val snackbarHostState = remember { SnackbarHostState() }
+                // Host menus and snackbars outside the recording of the page and its top bar.
+                Scaffold(
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets(0),
+                    snackbarHost = { SnackbarHost(state = snackbarHostState) },
+                ) { _ ->
                     CopyEvoSettingsScreen(
                         prefs = prefs,
                         workerActive = workerActive,
+                        snackbarHostState = snackbarHostState,
                         onRunOcr = {
                             startActivity(
                                 Intent("com.jwg.copyevo.action.OCR")
@@ -122,39 +137,36 @@ private fun CopyEvoMiuixTheme(
         CopyEvoThemeMode.DARK -> ColorSchemeMode.Dark
         CopyEvoThemeMode.MONET_SYSTEM -> ColorSchemeMode.MonetSystem
     }
-    val systemDark = isSystemInDarkTheme()
-    val isDark = when (themeMode) {
-        CopyEvoThemeMode.LIGHT -> false
-        CopyEvoThemeMode.DARK -> true
-        CopyEvoThemeMode.SYSTEM, CopyEvoThemeMode.MONET_SYSTEM -> systemDark
-    }
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val window = view.context.findActivity()?.window ?: return@SideEffect
-            val controller = WindowCompat.getInsetsController(window, view)
-            controller.isAppearanceLightStatusBars = !isDark
-            controller.isAppearanceLightNavigationBars = !isDark
-        }
-    }
     val controller = remember(colorSchemeMode) { ThemeController(colorSchemeMode = colorSchemeMode) }
-    MiuixTheme(controller = controller, content = content)
+    MiuixTheme(controller = controller) {
+        val view = LocalView.current
+        if (!view.isInEditMode) {
+            val lightBars = MiuixTheme.colorScheme.surface.luminance() >= 0.5f
+            val insetsController = remember(view) {
+                view.context.findActivity()?.window?.let { WindowCompat.getInsetsController(it, view) }
+            }
+            SideEffect {
+                insetsController?.isAppearanceLightStatusBars = lightBars
+                insetsController?.isAppearanceLightNavigationBars = lightBars
+            }
+        }
+        content()
+    }
 }
 
 @Composable
 private fun CopyEvoSettingsScreen(
     prefs: CopyEvoPrefsSnapshot,
     workerActive: Boolean,
+    snackbarHostState: SnackbarHostState,
     onRunOcr: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val scrollBehavior = MiuixScrollBehavior()
-    val configuration = LocalConfiguration.current
-    val wide = configuration.screenWidthDp >= 840 ||
-        (configuration.screenWidthDp >= 600 && configuration.screenHeightDp < configuration.screenWidthDp * 1.2f)
-    val snackbarHostState = remember { SnackbarHostState() }
+    val barState = scrollBehavior.state
+    val onOverscroll: (Float) -> Unit = remember(barState) { { barState.overscrollOffset = it } }
 
     val nextOcrNotice = stringResource(R.string.settings_applies_next_ocr)
     val logOnNotice = stringResource(R.string.settings_file_logging_on)
@@ -217,40 +229,46 @@ private fun CopyEvoSettingsScreen(
     val pageBackdrop = if (backdrop != null) rememberLayerBackdrop() else null
     val groupCard = Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 12.dp)
     val headingModifier = Modifier.semantics { heading() }
-    Scaffold(
-        modifier = if (pageBackdrop != null) Modifier.layerBackdrop(pageBackdrop) else Modifier,
-        containerColor = MiuixTheme.colorScheme.surface,
-        popupHost = {},
-        topBar = {
-            GlassTopAppBar(
-                title = stringResource(R.string.settings_title),
-                expandable = !wide,
-                isContentScrolled = listState.canScrollBackward,
-                backdrop = backdrop,
-                progressiveBlur = backdrop != null,
-                titleBlurRadius = if (backdrop != null) GlassTopAppBarDefaults.TitleBlurRadius else 0.dp,
-                scrollBehavior = scrollBehavior,
-            )
-        },
-        snackbarHost = {
-            SnackbarHost(state = snackbarHostState)
-        },
-    ) { innerPadding ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
-                .wrapContentWidth()
-                .widthIn(max = 780.dp)
-                .fillMaxWidth()
-                .scrollEndHaptic()
-                .overScrollVertical(onOffsetChanged = { scrollBehavior.state.overscrollOffset = it })
-                .nestedScroll(scrollBehavior.nestedScrollConnection)
-                .consumeWindowInsets(innerPadding),
-            overscrollEffect = null,
-            contentPadding = innerPadding,
-        ) {
+    val safeHorizontal = WindowInsets.systemBars.union(WindowInsets.displayCutout).union(WindowInsets.captionBar)
+        .only(WindowInsetsSides.Horizontal).asPaddingValues()
+    val direction = LocalLayoutDirection.current
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val usable = maxWidth - safeHorizontal.calculateLeftPadding(direction) - safeHorizontal.calculateRightPadding(direction)
+        val wide = usable >= 600.dp && (maxWidth >= 840.dp || maxHeight < maxWidth * 1.2f)
+        Scaffold(
+            modifier = if (pageBackdrop != null) Modifier.layerBackdrop(pageBackdrop) else Modifier,
+            containerColor = MiuixTheme.colorScheme.surface,
+            popupHost = {},
+            topBar = {
+                GlassTopAppBar(
+                    title = stringResource(R.string.settings_title),
+                    expandable = !wide,
+                    isContentScrolled = listState.canScrollBackward,
+                    backdrop = backdrop,
+                    progressiveBlur = backdrop != null,
+                    titleBlurRadius = if (backdrop != null) GlassTopAppBarDefaults.TitleBlurRadius else 0.dp,
+                    scrollBehavior = scrollBehavior,
+                )
+            },
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .widthIn(max = 780.dp)
+                        .fillMaxSize()
+                        .scrollEndHaptic()
+                        .overScrollVertical(onOffsetChanged = onOverscroll)
+                        .nestedScroll(scrollBehavior.nestedScrollConnection)
+                        .consumeWindowInsets(innerPadding),
+                    overscrollEffect = null,
+                    contentPadding = innerPadding,
+                ) {
             item(key = "overview_card") {
                 Card(
                     modifier = groupCard.padding(top = 12.dp),
@@ -402,6 +420,8 @@ private fun CopyEvoSettingsScreen(
             item(key = "bottom_spacer") {
                 Spacer(modifier = Modifier.height(4.dp))
             }
+        }
+        }
         }
     }
 }

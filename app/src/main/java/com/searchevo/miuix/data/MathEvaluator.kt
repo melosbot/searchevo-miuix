@@ -12,6 +12,7 @@ object MathEvaluator {
 
     private val allowedPattern = Regex("""^[0-9+\-*/%^().\s×÷（）]+$""")
     private val operatorPattern = Regex("""[+\-*/%^×÷]""")
+    private val plainNumberPattern = Regex("""^-?\d+(\.\d+)?$""")
     private val unitPattern = Regex("""^\s*(-?\d+(?:\.\d+)?)\s*(km|m|cm|mm|mi|ft|in|kg|g|lb|oz|℃|℉|c|f|kb|mb|gb|tb)\s*$""", RegexOption.IGNORE_CASE)
 
     fun evaluateOrNull(raw: String): String? {
@@ -28,7 +29,7 @@ object MathEvaluator {
             return null
         }
         // Avoid treating plain single negative numbers like -123 as math.
-        if (Regex("""^-?\d+(\.\d+)?$""").matches(cleaned)) return null
+        if (plainNumberPattern.matches(cleaned)) return null
 
         return runCatching {
             val parser = Parser(cleaned)

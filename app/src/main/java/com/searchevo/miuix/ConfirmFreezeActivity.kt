@@ -3,7 +3,9 @@ package com.searchevo.miuix
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.searchevo.miuix.data.UserSettings
+import com.searchevo.miuix.ui.components.disableOverlayWindowTransition
 import com.searchevo.miuix.ui.components.panelScroll
 import com.searchevo.miuix.ui.theme.SearchEvoTheme
 import kotlinx.coroutines.launch
@@ -27,12 +30,15 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.layout.DialogDefaults
+import top.yukonga.miuix.kmp.layout.DialogMotion
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 
 class ConfirmFreezeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        disableOverlayWindowTransition()
+        enableEdgeToEdge()
         val repo = SearchEvoApp.instance.searchRepository
         val target = intent.getStringExtra(EXTRA_PACKAGE).orEmpty()
         val label = repo.freezableAppLabel(target)
@@ -42,15 +48,18 @@ class ConfirmFreezeActivity : ComponentActivity() {
             return
         }
         setContent {
-            val settings by SearchEvoApp.instance.settingsStore.settingsFlow.collectAsStateWithLifecycle(
-                initialValue = UserSettings(),
+            val store = SearchEvoApp.instance.settingsStore
+            val settings by store.settingsFlow.collectAsStateWithLifecycle(
+                initialValue = store.currentSnapshot() ?: UserSettings(),
             )
             var show by remember { mutableStateOf(true) }
             var busy by remember { mutableStateOf(false) }
-            SearchEvoTheme(themeMode = settings.themeMode) {
+            BackHandler(enabled = !show || busy) {}
+            SearchEvoTheme(themeMode = settings.themeMode, syncSystemBars = false) {
                 val dismiss: () -> Unit = { if (!busy) show = false }
                 WindowDialog(
                     show = show,
+                    motion = DialogMotion.Glass,
                     onDismissRequest = dismiss,
                     onDismissFinished = ::finish,
                 ) {
@@ -95,7 +104,7 @@ class ConfirmFreezeActivity : ComponentActivity() {
                                         if (ok) {
                                             repo.refreshSinglePackage(target)
                                         }
-                                        val notice = if (ok) "已冻结「$label」" else "冻结失败：请检查 Root 权限"
+                                        val notice = if (ok) "已冻结「$label」" else "冻结失败：请检查 Root 或 Shizuku 权限"
                                         Toast.makeText(this@ConfirmFreezeActivity, notice, Toast.LENGTH_SHORT).show()
                                         show = false
                                     }
@@ -106,6 +115,11 @@ class ConfirmFreezeActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun finish() {
+        super.finish()
+        disableOverlayWindowTransition()
     }
 
     override fun onStop() {

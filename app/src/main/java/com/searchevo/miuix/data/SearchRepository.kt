@@ -23,9 +23,9 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.provider.Telephony
 import android.util.LruCache
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import com.searchevo.miuix.QrScanActivity
+import com.searchevo.miuix.service.ShellToastReceiver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -97,6 +97,8 @@ class SearchRepository(
     private val frozenPkgCache = ConcurrentHashMap<String, Boolean>()
     private val otpRegex = Regex("""(?<!\d)\d{4,6}(?!\d)""")
     private val safePkgRegex = Regex("""^[a-zA-Z0-9._]+$""")
+    private val safeClassRegex = Regex("""^[a-zA-Z0-9._$]+$""")
+    private val phoneCleanRegex = Regex("""[\s\-()]""")
     private val browserRootSync = BrowserRootSync(context)
     internal val recentAppUsage = RecentAppUsage(context)
     private val catalogMutex = Mutex()
@@ -242,15 +244,6 @@ class SearchRepository(
         }
     }
 
-    suspend fun loadInstalledApps(
-        pinnedOrder: List<String>,
-        hiddenPackages: Set<String>,
-        usageCounts: Map<String, Int>,
-    ): List<InstalledApp> {
-        val raw = ensureAppCatalogLoaded(forceRefresh = false)
-        return projectInstalledApps(raw, pinnedOrder, hiddenPackages, usageCounts)
-    }
-
     fun getCachedAppIconBitmap(packageName: String): Bitmap? {
         if (packageName.isBlank()) return null
         return iconCache[packageName]
@@ -341,7 +334,7 @@ class SearchRepository(
                     while (cursor.moveToNext()) {
                         val cid = cursor.getLong(cidIdx)
                         val rawNum = cursor.getString(numIdx)?.trim().orEmpty()
-                        val cleaned = rawNum.replace(Regex("""[\s\-()]"""), "")
+                        val cleaned = phoneCleanRegex.replace(rawNum, "")
                         if (cleaned.isNotEmpty()) {
                             phonesById.getOrPut(cid) { LinkedHashSet() }.add(cleaned)
                         }
@@ -447,31 +440,39 @@ class SearchRepository(
             return@withContext emptyList()
         }
         val results = ArrayList<SmsItem>()
-        val q = query.trim().lowercase()
+        val q = query.trim()
         val projection = arrayOf(
             Telephony.Sms._ID,
             Telephony.Sms.ADDRESS,
             Telephony.Sms.BODY,
             Telephony.Sms.DATE,
         )
+        val escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        val (selection, selectionArgs) = if (q.isNotEmpty()) {
+            val likeArg = "%$escaped%"
+            "(${Telephony.Sms.BODY} LIKE ? ESCAPE '\\' OR ${Telephony.Sms.ADDRESS} LIKE ? ESCAPE '\\')" to arrayOf(likeArg, likeArg)
+        } else {
+            null to null
+        }
         runCatching {
             context.contentResolver.query(
                 Telephony.Sms.CONTENT_URI,
                 projection,
-                null,
-                null,
+                selection,
+                selectionArgs,
                 "${Telephony.Sms.DATE} DESC",
             )?.use { cursor ->
                 val idIdx = cursor.getColumnIndexOrThrow(Telephony.Sms._ID)
                 val addrIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
                 val bodyIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.BODY)
                 val dateIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.DATE)
+                val qLower = q.lowercase()
                 var scanned = 0
                 while (cursor.moveToNext() && scanned < 1000) {
                     scanned++
                     val address = cursor.getString(addrIdx)?.trim().orEmpty()
                     val body = cursor.getString(bodyIdx)?.trim().orEmpty()
-                    if (q.isNotEmpty() && !body.lowercase().contains(q) && !address.lowercase().contains(q)) {
+                    if (qLower.isNotEmpty() && !body.lowercase().contains(qLower) && !address.lowercase().contains(qLower)) {
                         continue
                     }
                     val otp = if (body.contains("验证码") || body.contains("校验码") || body.contains("OTP", ignoreCase = true) || body.contains("code", ignoreCase = true)) {
@@ -563,14 +564,10 @@ class SearchRepository(
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { context.startActivity(launchIntent) }.isSuccess
         } else if (wasFrozen && safePkgRegex.matches(packageName)) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val proc = ProcessBuilder("su", "-c", "monkey -p '$packageName' -c android.intent.category.LAUNCHER 1")
-                        .redirectErrorStream(true)
-                        .start()
-                    proc.waitFor(5, TimeUnit.SECONDS) && proc.exitValue() == 0
-                }.getOrDefault(false)
-            }
+            rootShellExecutor.execute(
+                "monkey -p '$packageName' -c android.intent.category.LAUNCHER 1",
+                timeoutMs = 5_000L,
+            ).status == RootShellStatus.SUCCESS
         } else {
             false
         }
@@ -636,7 +633,7 @@ class SearchRepository(
         val cls = comp?.className.orEmpty()
         val hasSafeComponent = comp != null &&
             safePkgRegex.matches(comp.packageName) &&
-            Regex("""^[a-zA-Z0-9._$]+$""").matches(cls)
+            safeClassRegex.matches(cls)
 
         // On other ROMs the shell can request freeform even if the SDK setter is unavailable.
         if (hasSafeComponent) {
@@ -886,7 +883,7 @@ class SearchRepository(
     ): CopyDirectMatch? {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return null
-        for (candidate in CopyDirectEngine.matchCandidates(trimmed, rules)) {
+        for (candidate in CopyDirectEngine.matchCandidates(trimmed, rules, ::isPackageInstalledOrFrozen)) {
             val intent = buildValidatedCopyDirectIntent(candidate) ?: continue
             return CopyDirectMatch(
                 appName = candidate.appName,
@@ -955,25 +952,18 @@ class SearchRepository(
 
     suspend fun searchWithEngine(engine: SearchEngine, query: String): Boolean {
         val trimmed = query.trim()
-        if (trimmed.isNotEmpty()) {
-            settingsStore.recordSearchHistory(trimmed)
-        }
         val tpl = engine.urlTemplate.trim()
         // Intercept Google Translate engine cleanly in-app without opening an external browser window
         if (engine.id == "gtranslate" || tpl.startsWith("https://translate.google.com", ignoreCase = true)) {
             ActionRouter.openTranslate(context, trimmed)
-            if (engine.id.isNotBlank() && engine.id != "pie_clip") {
-                settingsStore.recordEngineUse(engine.id)
-            }
+            settingsStore.recordSearchAndEngineUse(trimmed, engine.id)
             return true
         }
         // Support app-only legacy SearchEVO engines (e.g. AMap with pkgName only)
         if (tpl.startsWith("app://", ignoreCase = true)) {
             val pkg = tpl.removePrefix("app://").trim()
             val ok = launchApp(pkg)
-            if (ok && engine.id.isNotBlank() && engine.id != "pie_clip") {
-                settingsStore.recordEngineUse(engine.id)
-            }
+            settingsStore.recordSearchAndEngineUse(trimmed, if (ok) engine.id else null)
             return ok
         }
         val encoded = URLEncoder.encode(trimmed, Charsets.UTF_8.name())
@@ -994,17 +984,13 @@ class SearchRepository(
                 if (!canDispatchConfiguredIntent(intent)) return false
                 context.startActivity(intent)
             }.isSuccess
-            if (ok && engine.id.isNotBlank() && engine.id != "pie_clip") {
-                settingsStore.recordEngineUse(engine.id)
-            }
+            settingsStore.recordSearchAndEngineUse(trimmed, if (ok) engine.id else null)
             return ok
         }
 
         val useCustomTabs = runCatching { settingsStore.settingsFlow.first().useCustomTabs }.getOrDefault(true)
         val ok = openUrl(url, useCustomTabs = useCustomTabs)
-        if (ok && engine.id.isNotBlank() && engine.id != "pie_clip") {
-            settingsStore.recordEngineUse(engine.id)
-        }
+        settingsStore.recordSearchAndEngineUse(trimmed, if (ok) engine.id else null)
         return ok
     }
 
@@ -1014,23 +1000,12 @@ class SearchRepository(
         } else {
             "https://$rawUrl"
         }
-        val uri = Uri.parse(normalized)
         val isHttp = normalized.startsWith("http://", true) || normalized.startsWith("https://", true)
         if (useCustomTabs && isHttp) {
-            val launchedCustomTab = runCatching {
-                val customTabs = CustomTabsIntent.Builder()
-                    .setShowTitle(true)
-                    .setUrlBarHidingEnabled(true)
-                    .setShareState(CustomTabsIntent.SHARE_STATE_ON)
-                    .setColorScheme(CustomTabsIntent.COLOR_SCHEME_SYSTEM)
-                    .build()
-                customTabs.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                customTabs.launchUrl(context, uri)
-            }.isSuccess
-            if (launchedCustomTab) return true
+            return ShellToastReceiver.openCustomTab(context, normalized)
         }
         return runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)

@@ -2,9 +2,15 @@
 -keepattributes *Annotation*, InnerClasses, Signature, RuntimeVisibleAnnotations
 -dontnote kotlinx.serialization.AnnotationsKt
 
-# Keep all app data models, enums, and serializers intact
--keep class com.searchevo.miuix.data.** { *; }
--keepclassmembers enum * {
+# Keep serializable data models, enums, and Shizuku AIDL/UserService (allow business classes to shrink & optimize)
+-keep @kotlinx.serialization.Serializable class com.searchevo.miuix.data.** { *; }
+-keepclassmembers class com.searchevo.miuix.data.** {
+    *** Companion;
+    *** serializer(...);
+}
+-keep class com.searchevo.miuix.data.IShizukuShellService** { *; }
+-keep class com.searchevo.miuix.data.ShizukuShellUserService { *; }
+-keepclassmembers enum com.searchevo.miuix.data.* {
     public static **[] values();
     public static ** valueOf(java.lang.String);
 }
@@ -14,19 +20,21 @@
     public <init>(...);
 }
 
-# Keep MIUIX Blur / Glass / Material shader & runtime internals (allow unused icons to shrink)
+# Keep MIUIX Blur / Glass / Material shader & runtime internals
 -keep class top.yukonga.miuix.kmp.blur.** { *; }
 -keep class top.yukonga.miuix.kmp.glass.** { *; }
 -keep class top.yukonga.miuix.kmp.material.** { *; }
 -keep class top.yukonga.miuix.kmp.theme.** { *; }
 -dontwarn top.yukonga.miuix.kmp.**
 
-# Keep ZXing, CameraX, CopyEVO PaddleOCR / ONNX Runtime / OpenCV
--keep class com.google.zxing.** { *; }
--keep class androidx.camera.** { *; }
+# Keep PaddleOCR SDK, ONNX Runtime, and OpenCV native/core bindings (allow unused OpenCV/ZXing modules to shrink)
 -keep class com.paddle.ocr.** { *; }
--keep class com.searchevo.miuix.ocr.PaddleOcrProcessService { *; }
 -keep class ai.onnxruntime.** { *; }
--keep class org.opencv.** { *; }
+-keep class org.opencv.core.** { *; }
+-keep class org.opencv.imgproc.** { *; }
+-keep class org.opencv.android.** { *; }
+-keepclasseswithmembers class org.opencv.** {
+    native <methods>;
+}
 -dontwarn ai.onnxruntime.**
 -dontwarn org.opencv.**

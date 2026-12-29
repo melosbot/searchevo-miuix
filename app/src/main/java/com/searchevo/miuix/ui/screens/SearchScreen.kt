@@ -50,6 +50,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -92,8 +94,10 @@ import com.searchevo.miuix.ui.components.LocalFileResultRow
 import com.searchevo.miuix.ui.components.SymbolBadge
 import com.searchevo.miuix.ui.components.SystemSettingResultRow
 import com.searchevo.miuix.ui.components.TaggedEngineResultRow
+import com.searchevo.miuix.ui.components.groupedCardItems
 import com.searchevo.miuix.ui.submitSearch
 import kotlinx.coroutines.delay
+import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -126,13 +130,16 @@ import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.icon.symbol.Tune
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleClip
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollHorizontal
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private val SmsTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -248,6 +255,10 @@ fun SearchScreen(
             if (sec in settings.orderedEnabledSearchSections()) listOf(sec) else emptyList()
         } ?: settings.orderedEnabledSearchSections()
     }
+    val filterTabTitles = remember(filterTabs) { filterTabs.map { it.title } }
+    val barState = scrollBehavior.state
+    val onOverscroll: (Float) -> Unit = remember(barState) { { barState.overscrollOffset = it } }
+    val headingModifier = Modifier.semantics { heading() }
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -259,11 +270,11 @@ fun SearchScreen(
                 .widthIn(max = 780.dp)
                 .fillMaxSize()
                 .scrollEndHaptic()
-                .overScrollVertical(onOffsetChanged = { scrollBehavior.state.overscrollOffset = it })
+                .overScrollVertical(onOffsetChanged = onOverscroll)
                 .nestedScroll(scrollBehavior.nestedScrollConnection),
             overscrollEffect = null,
             contentPadding = PaddingValues(
-                top = topPadding + 4.dp,
+                top = topPadding + 12.dp,
                 bottom = bottomPadding + 16.dp,
             ),
         ) {
@@ -372,7 +383,7 @@ fun SearchScreen(
                 item(key = "search_filter_tabs", contentType = "tabs") {
                     CompositionLocalProvider(LocalOverscrollFactory provides null) {
                         GlassScrollableTabRow(
-                            tabs = filterTabs.map { it.title },
+                            tabs = filterTabTitles,
                             selectedIndex = filterTabs.indexOf(activeFilter).coerceAtLeast(0),
                             onSelect = { idx -> filterTabs.getOrNull(idx)?.let(onSelectFilter) },
                             backdrop = null,
@@ -565,13 +576,13 @@ fun SearchScreen(
 
             // === RECENT SEARCH HISTORY ===
             if (state.query.isBlank() && activeFilter == SearchFilterTab.ALL && settings.searchHistory.isNotEmpty()) {
-                item(key = "history_title") {
+                item(key = "history_title", contentType = "section_header") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        SmallTitle(text = "最近搜索")
+                        SmallTitle(text = "最近搜索", modifier = headingModifier)
                         IconButton(onClick = onClearHistory, modifier = Modifier.padding(end = 12.dp)) {
                             EvoSymbolIcon(
                                 symbol = MiuixIcons.Symbol.Delete,
@@ -582,7 +593,7 @@ fun SearchScreen(
                         }
                     }
                 }
-                item(key = "history") {
+                item(key = "history", contentType = "history") {
                     LazyRow(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).overScrollHorizontal(),
                         overscrollEffect = null,
@@ -621,14 +632,15 @@ fun SearchScreen(
                             state.apps.take(settings.homeAppCount)
                         }
 
-                        item(key = "apps_header") {
+                        item(key = "apps_header", contentType = "section_header") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 SmallTitle(
-                                    text = if (state.query.isBlank()) "常用应用 (${state.apps.size})" else "匹配应用 (${state.apps.size})"
+                                    text = if (state.query.isBlank()) "常用应用 (${state.apps.size})" else "匹配应用 (${state.apps.size})",
+                                    modifier = headingModifier,
                                 )
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -658,7 +670,7 @@ fun SearchScreen(
                         }
 
                         if (displayApps.isEmpty()) {
-                            item(key = "apps_empty") {
+                            item(key = "apps_empty", contentType = "empty") {
                                 Card(modifier = cardModifier) {
                                     Text(
                                         text = if (state.isLoadingApps) "正在建立应用拼音索引…" else "未找到匹配的应用",
@@ -669,92 +681,100 @@ fun SearchScreen(
                                 }
                             }
                         } else if (isHomeGrid) {
-                            item(key = "apps_grid") {
-                                Card(
-                                    modifier = cardModifier.animateItem(
-                                        fadeInSpec = GlassMotion.fadeIn(),
-                                        fadeOutSpec = GlassMotion.fadeOut(),
-                                        placementSpec = GlassMotion.default(),
+                            // Virtualize grid rows so expanding 150+ apps composes only visible rows.
+                            val appRows = displayApps.chunked(cols)
+                            itemsIndexed(
+                                items = appRows,
+                                key = { rowIdx, row -> "apps_grid_row_${row.firstOrNull()?.packageName ?: rowIdx}" },
+                                contentType = { _, _ -> "apps_grid_row" },
+                            ) { rowIdx, rowApps ->
+                                GroupedCardItemContainer(
+                                    index = rowIdx,
+                                    totalCount = appRows.size,
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = null,
+                                        fadeOutSpec = null,
+                                        placementSpec = folmeSpring(0.92f, 0.24f),
                                     ),
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(
+                                                start = 8.dp,
+                                                end = 8.dp,
+                                                top = if (rowIdx == 0) 10.dp else 7.dp,
+                                                bottom = if (rowIdx == appRows.lastIndex) 10.dp else 7.dp,
+                                            ),
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
                                     ) {
-                                        displayApps.chunked(cols).forEach { rowApps ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                        rowApps.forEach { app ->
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .combinedClickable(
+                                                        onClick = { onLaunchApp(app) },
+                                                        onLongClickLabel = stringResource(R.string.app_actions),
+                                                        onLongClick = { onLongPressApp(app) },
+                                                    )
+                                                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
                                             ) {
-                                                rowApps.forEach { app ->
-                                                    Column(
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .clip(RoundedCornerShape(14.dp))
-                                                            .combinedClickable(
-                                                                onClick = { onLaunchApp(app) },
-                                                                onLongClickLabel = stringResource(R.string.app_actions),
-                                                                onLongClick = { onLongPressApp(app) },
+                                                Box {
+                                                    AppIconView(
+                                                        packageName = app.packageName,
+                                                        fallbackLetter = app.label,
+                                                        size = if (cols >= 6) 42.dp else 48.dp,
+                                                        modifier = if (app.isFrozen) Modifier.alpha(0.54f) else Modifier,
+                                                    )
+                                                    if (app.isPinned) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .align(Alignment.TopEnd)
+                                                                .size(16.dp)
+                                                                .clip(CircleShape)
+                                                                .background(MiuixTheme.colorScheme.secondaryContainer),
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            EvoSymbolIcon(
+                                                                symbol = MiuixIcons.Symbol.Pin,
+                                                                contentDescription = "已置顶",
+                                                                tint = MiuixTheme.colorScheme.onSecondaryContainer,
+                                                                size = EvoIcons.SizeMicro,
                                                             )
-                                                            .padding(vertical = 4.dp, horizontal = 2.dp),
-                                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                                    ) {
-                                                        Box {
-                                                            AppIconView(
-                                                                packageName = app.packageName,
-                                                                fallbackLetter = app.label,
-                                                                size = if (cols >= 6) 42.dp else 48.dp,
-                                                                modifier = if (app.isFrozen) Modifier.alpha(0.54f) else Modifier,
-                                                            )
-                                                            if (app.isPinned) {
-                                                                Box(
-                                                                    modifier = Modifier
-                                                                        .align(Alignment.TopEnd)
-                                                                        .size(16.dp)
-                                                                        .clip(CircleShape)
-                                                                        .background(MiuixTheme.colorScheme.secondaryContainer),
-                                                                    contentAlignment = Alignment.Center,
-                                                                ) {
-                                                                    EvoSymbolIcon(
-                                                                        symbol = MiuixIcons.Symbol.Pin,
-                                                                        contentDescription = "已置顶",
-                                                                        tint = MiuixTheme.colorScheme.onSecondaryContainer,
-                                                                        size = EvoIcons.SizeMicro,
-                                                                    )
-                                                                }
-                                                            }
-                                                            if (app.isFrozen) {
-                                                                Box(
-                                                                    modifier = Modifier
-                                                                        .align(Alignment.BottomEnd)
-                                                                        .size(17.dp)
-                                                                        .clip(CircleShape)
-                                                                        .background(Color(0xD91E293B)),
-                                                                    contentAlignment = Alignment.Center,
-                                                                ) {
-                                                                    EvoSymbolIcon(
-                                                                        symbol = MiuixIcons.Symbol.FreezePanes,
-                                                                        contentDescription = "已冻结",
-                                                                        tint = EvoIcons.FrozenBadgeTint,
-                                                                        size = EvoIcons.SizeMicro,
-                                                                    )
-                                                                }
-                                                            }
                                                         }
-                                                        Spacer(Modifier.height(6.dp))
-                                                        Text(
-                                                            text = app.label,
-                                                            style = MiuixTheme.textStyles.footnote2,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            textAlign = TextAlign.Center,
-                                                        )
+                                                    }
+                                                    if (app.isFrozen) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .align(Alignment.BottomEnd)
+                                                                .size(17.dp)
+                                                                .clip(CircleShape)
+                                                                .background(Color(0xD91E293B)),
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            EvoSymbolIcon(
+                                                                symbol = MiuixIcons.Symbol.FreezePanes,
+                                                                contentDescription = "已冻结",
+                                                                tint = EvoIcons.FrozenBadgeTint,
+                                                                size = EvoIcons.SizeMicro,
+                                                            )
+                                                        }
                                                     }
                                                 }
-                                                repeat(cols - rowApps.size) {
-                                                    Spacer(Modifier.weight(1f))
-                                                }
+                                                Spacer(Modifier.height(6.dp))
+                                                Text(
+                                                    text = app.label,
+                                                    style = MiuixTheme.textStyles.footnote2,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textAlign = TextAlign.Center,
+                                                )
                                             }
+                                        }
+                                        repeat(cols - rowApps.size) {
+                                            Spacer(Modifier.weight(1f))
                                         }
                                     }
                                 }
@@ -838,8 +858,8 @@ fun SearchScreen(
                             state.shortcuts.take(8)
                         }
                         if (showShortcuts.isNotEmpty()) {
-                            item(key = "shortcuts_header") {
-                                SmallTitle(text = "应用捷径与直达 URI (${state.shortcuts.size})")
+                            item(key = "shortcuts_header", contentType = "section_header") {
+                                SmallTitle(text = "应用捷径与直达 URI (${state.shortcuts.size})", modifier = headingModifier)
                             }
                             if (isHomeCompact) {
                                 // Clean 2-column compact squircle tile grid on home view!
@@ -955,7 +975,7 @@ fun SearchScreen(
                         val showBrowserSection = activeFilter == SearchFilterTab.BROWSER ||
                             (state.query.isNotBlank() && state.browserEntries.isNotEmpty())
                         if (showBrowserSection) {
-                            item(key = "browser_header") {
+                            item(key = "browser_header", contentType = "section_header") {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -963,7 +983,8 @@ fun SearchScreen(
                                 ) {
                                     SmallTitle(
                                         text = if (state.query.isBlank()) "Chrome / Edge 书签与历史 (${state.totalBrowserCount})"
-                                        else "匹配网页记录 (${state.browserEntries.size})"
+                                        else "匹配网页记录 (${state.browserEntries.size})",
+                                        modifier = headingModifier,
                                     )
                                     IconButton(
                                         onClick = onSyncBrowser,
@@ -981,40 +1002,18 @@ fun SearchScreen(
                             }
 
                             if (state.totalBrowserCount == 0) {
-                                item(key = "browser_empty_root") {
-                                    Card(modifier = cardModifier) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            SymbolBadge(symbol = MiuixIcons.Symbol.Link)
-                                            Spacer(Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = "Root 同步 Chrome / Edge",
-                                                    style = MiuixTheme.textStyles.body1,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                                Text(
-                                                    text = state.lastBrowserSyncNotice.ifBlank { "只读同步书签与历史记录" },
-                                                    style = MiuixTheme.textStyles.footnote1,
-                                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                                )
-                                            }
-                                            Spacer(Modifier.width(8.dp))
-                                            TextButton(
-                                                text = if (state.isSyncingBrowser) "同步中" else "立即同步",
-                                                onClick = onSyncBrowser,
-                                                colors = ButtonDefaults.textButtonColorsPrimary(),
-                                                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                                            )
-                                        }
-                                    }
+                                item(key = "browser_empty_root", contentType = "prompt") {
+                                    ActionPromptCard(
+                                        symbol = MiuixIcons.Symbol.Link,
+                                        title = "Root 同步 Chrome / Edge",
+                                        summary = state.lastBrowserSyncNotice.ifBlank { "只读同步书签与历史记录" },
+                                        actionLabel = if (state.isSyncingBrowser) "同步中" else "立即同步",
+                                        onAction = onSyncBrowser,
+                                        modifier = cardModifier,
+                                    )
                                 }
                             } else if (state.browserEntries.isEmpty()) {
-                                item(key = "browser_no_match") {
+                                item(key = "browser_no_match", contentType = "empty") {
                                     Card(modifier = cardModifier) {
                                         Text(
                                             text = "未找到匹配的 Chrome / Edge 书签或历史记录",
@@ -1025,28 +1024,21 @@ fun SearchScreen(
                                     }
                                 }
                             } else {
-                                item(key = "browser_card") {
-                                    val displayList = if (activeFilter == SearchFilterTab.BROWSER) {
-                                        state.browserEntries
-                                    } else {
-                                        state.browserEntries.take(8)
-                                    }
-                                    Card(
-                                        modifier = cardModifier.animateItem(
-                                            fadeInSpec = GlassMotion.fadeIn(),
-                                            fadeOutSpec = GlassMotion.fadeOut(),
-                                            placementSpec = GlassMotion.default(),
-                                        ),
-                                    ) {
-                                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                                            displayList.forEach { entry ->
-                                                BrowserEntryResultRow(
-                                                    entry = entry,
-                                                    onClick = { onOpenUrl(entry.url) },
-                                                )
-                                            }
-                                        }
-                                    }
+                                val displayList = if (activeFilter == SearchFilterTab.BROWSER) {
+                                    state.browserEntries
+                                } else {
+                                    state.browserEntries.take(8)
+                                }
+                                groupedCardItems(
+                                    items = displayList,
+                                    keyPrefix = "browser",
+                                    itemKey = { it.id },
+                                    contentType = "browser_row",
+                                ) { entry ->
+                                    BrowserEntryResultRow(
+                                        entry = entry,
+                                        onClick = { onOpenUrl(entry.url) },
+                                    )
                                 }
                             }
                         }
@@ -1054,13 +1046,13 @@ fun SearchScreen(
 
                     SearchSectionType.CONTACTS -> {
                         if (activeFilter == SearchFilterTab.CONTACTS || state.query.isNotBlank()) {
-                            item(key = "contacts_header") {
+                            item(key = "contacts_header", contentType = "section_header") {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    SmallTitle(text = "完整通讯录 (${state.contacts.size})")
+                                    SmallTitle(text = "完整通讯录 (${state.contacts.size})", modifier = headingModifier)
                                     if (hasContactsPerm) {
                                         IconButton(onClick = onRefreshContacts, modifier = Modifier.padding(end = 12.dp)) {
                                             EvoSymbolIcon(
@@ -1074,35 +1066,18 @@ fun SearchScreen(
                                 }
                             }
                             if (!hasContactsPerm) {
-                                item(key = "contacts_perm") {
-                                    Card(modifier = cardModifier) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            SymbolBadge(symbol = MiuixIcons.Symbol.Contacts)
-                                            Spacer(Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("未授予联系人权限", style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Medium)
-                                                Text(
-                                                    "授权后支持拼音与号码检索",
-                                                    style = MiuixTheme.textStyles.footnote1,
-                                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                                )
-                                            }
-                                            TextButton(
-                                                text = "授权",
-                                                onClick = { contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS) },
-                                                colors = ButtonDefaults.textButtonColorsPrimary(),
-                                                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                                            )
-                                        }
-                                    }
+                                item(key = "contacts_perm", contentType = "prompt") {
+                                    ActionPromptCard(
+                                        symbol = MiuixIcons.Symbol.Contacts,
+                                        title = "未授予联系人权限",
+                                        summary = "授权后支持拼音与号码检索",
+                                        actionLabel = "授权",
+                                        onAction = { contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS) },
+                                        modifier = cardModifier,
+                                    )
                                 }
                             } else if (state.contacts.isEmpty()) {
-                                item(key = "contacts_empty") {
+                                item(key = "contacts_empty", contentType = "empty") {
                                     Card(modifier = cardModifier) {
                                         Text(
                                             text = "未找到匹配的联系人",
@@ -1118,28 +1093,21 @@ fun SearchScreen(
                                 } else {
                                     state.contacts.take(12)
                                 }
-                                item(key = "contacts_card") {
-                                    Card(
-                                        modifier = cardModifier.animateItem(
-                                            fadeInSpec = GlassMotion.fadeIn(),
-                                            fadeOutSpec = GlassMotion.fadeOut(),
-                                            placementSpec = GlassMotion.default(),
-                                        ),
-                                    ) {
-                                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                                            displayContacts.forEach { c ->
-                                                ContactResultRow(
-                                                    item = c,
-                                                    onOpenCard = { onOpenContactCard(c.id) },
-                                                    onDial = { onDialPhone(c.phone) },
-                                                    onCopy = {
-                                                        val text = c.phone.ifBlank { c.name }
-                                                        onCopyText(c.name, text)
-                                                    },
-                                                )
-                                            }
-                                        }
-                                    }
+                                groupedCardItems(
+                                    items = displayContacts,
+                                    keyPrefix = "contact",
+                                    itemKey = { it.id },
+                                    contentType = "contact_row",
+                                ) { c ->
+                                    ContactResultRow(
+                                        item = c,
+                                        onOpenCard = { onOpenContactCard(c.id) },
+                                        onDial = { onDialPhone(c.phone) },
+                                        onCopy = {
+                                            val text = c.phone.ifBlank { c.name }
+                                            onCopyText(c.name, text)
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -1147,36 +1115,19 @@ fun SearchScreen(
 
                     SearchSectionType.SMS -> {
                         if (activeFilter == SearchFilterTab.SMS || state.query.isNotBlank()) {
-                            item(key = "sms_header") {
-                                SmallTitle(text = "短信检索 (${state.smsList.size})")
+                            item(key = "sms_header", contentType = "section_header") {
+                                SmallTitle(text = "短信检索 (${state.smsList.size})", modifier = headingModifier)
                             }
                             if (!hasSmsPerm) {
-                                item(key = "sms_perm") {
-                                    Card(modifier = cardModifier) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            SymbolBadge(symbol = MiuixIcons.Symbol.Messages)
-                                            Spacer(Modifier.width(12.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text("未授予短信权限", style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Medium)
-                                                Text(
-                                                    "Android 17 新验证码延迟 3 小时可见",
-                                                    style = MiuixTheme.textStyles.footnote1,
-                                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                                )
-                                            }
-                                            TextButton(
-                                                text = "授权",
-                                                onClick = { smsPermLauncher.launch(Manifest.permission.READ_SMS) },
-                                                colors = ButtonDefaults.textButtonColorsPrimary(),
-                                                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                                            )
-                                        }
-                                    }
+                                item(key = "sms_perm", contentType = "prompt") {
+                                    ActionPromptCard(
+                                        symbol = MiuixIcons.Symbol.Messages,
+                                        title = "未授予短信权限",
+                                        summary = "Android 17 新验证码延迟 3 小时可见",
+                                        actionLabel = "授权",
+                                        onAction = { smsPermLauncher.launch(Manifest.permission.READ_SMS) },
+                                        modifier = cardModifier,
+                                    )
                                 }
                             } else {
                                 if (state.smsList.isNotEmpty()) {
@@ -1200,132 +1151,100 @@ fun SearchScreen(
                                             )
                                         }
                                     }
-                                    } else if (activeFilter == SearchFilterTab.SMS) {
-                                        item(key = "sms_empty") {
-                                            Card(modifier = cardModifier) {
-                                                Text(
-                                                    text = "未找到匹配的短信记录",
-                                                    style = MiuixTheme.textStyles.body2,
-                                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                                    modifier = Modifier.padding(16.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        SearchSectionType.SETTINGS -> {
-                            val showSettings = activeFilter == SearchFilterTab.SETTINGS ||
-                                (state.query.isNotBlank() && state.systemSettings.isNotEmpty())
-                            if (showSettings) {
-                                item(key = "settings_header") {
-                                    SmallTitle(text = "系统设置 (${state.systemSettings.size})")
-                                }
-                                if (state.systemSettings.isEmpty()) {
-                                    item(key = "settings_empty") {
+                                } else if (activeFilter == SearchFilterTab.SMS) {
+                                    item(key = "sms_empty", contentType = "empty") {
                                         Card(modifier = cardModifier) {
                                             Text(
-                                                text = "未找到匹配的系统设置",
+                                                text = "未找到匹配的短信记录",
                                                 style = MiuixTheme.textStyles.body2,
                                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                                 modifier = Modifier.padding(16.dp),
                                             )
                                         }
                                     }
-                                } else {
-                                    val displayList = if (activeFilter == SearchFilterTab.SETTINGS) {
-                                        state.systemSettings
-                                    } else {
-                                        state.systemSettings.take(5)
-                                    }
-                                    item(key = "settings_card") {
-                                        Card(
-                                            modifier = cardModifier.animateItem(
-                                                fadeInSpec = GlassMotion.fadeIn(),
-                                                fadeOutSpec = GlassMotion.fadeOut(),
-                                                placementSpec = GlassMotion.default(),
-                                            ),
-                                        ) {
-                                            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                                                displayList.forEach { item ->
-                                                    SystemSettingResultRow(item, onClick = { onOpenSystemSetting(item) })
-                                                }
-                                            }
-                                        }
-                                    }
                                 }
                             }
                         }
+                    }
 
-                        SearchSectionType.FILES -> {
-                            val showFiles = activeFilter == SearchFilterTab.FILES ||
-                                (state.query.isNotBlank() && state.localFiles.isNotEmpty())
-                            if (showFiles) {
-                                item(key = "files_header") {
-                                    SmallTitle(text = "本机文件 (${state.localFiles.size})")
+                    SearchSectionType.SETTINGS -> {
+                        val showSettings = activeFilter == SearchFilterTab.SETTINGS ||
+                            (state.query.isNotBlank() && state.systemSettings.isNotEmpty())
+                        if (showSettings) {
+                            item(key = "settings_header", contentType = "section_header") {
+                                SmallTitle(text = "系统设置 (${state.systemSettings.size})", modifier = headingModifier)
+                            }
+                            if (state.systemSettings.isEmpty()) {
+                                item(key = "settings_empty", contentType = "empty") {
+                                    Card(modifier = cardModifier) {
+                                        Text(
+                                            text = "未找到匹配的系统设置",
+                                            style = MiuixTheme.textStyles.body2,
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            modifier = Modifier.padding(16.dp),
+                                        )
+                                    }
                                 }
-                                if (!hasFilesPerm && activeFilter == SearchFilterTab.FILES && state.localFiles.isEmpty()) {
-                                    item(key = "files_perm") {
-                                        Card(modifier = cardModifier) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                SymbolBadge(symbol = MiuixIcons.Symbol.File, size = 34.dp, iconSize = 18.dp)
-                                                Spacer(Modifier.width(12.dp))
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text("授予存储/媒体权限", style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Medium)
-                                                    Text(
-                                                        "检索允许访问的照片、视频和音频",
-                                                        style = MiuixTheme.textStyles.footnote2,
-                                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                                    )
-                                                }
-                                                TextButton(
-                                                    text = "授权",
-                                                    onClick = { filesPermLauncher.launch(requiredFilePerms) },
-                                                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                                                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else if (state.localFiles.isEmpty()) {
-                                    item(key = "files_empty") {
-                                        Card(modifier = cardModifier) {
-                                            Text(
-                                                text = "未找到匹配的本机文件",
-                                                style = MiuixTheme.textStyles.body2,
-                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                                modifier = Modifier.padding(16.dp),
-                                            )
-                                        }
-                                    }
+                            } else {
+                                val displayList = if (activeFilter == SearchFilterTab.SETTINGS) {
+                                    state.systemSettings
                                 } else {
-                                    val displayFiles = if (activeFilter == SearchFilterTab.FILES) {
-                                        state.localFiles
-                                    } else {
-                                        state.localFiles.take(6)
+                                    state.systemSettings.take(5)
+                                }
+                                groupedCardItems(
+                                    items = displayList,
+                                    keyPrefix = "setting",
+                                    itemKey = { it.id },
+                                    contentType = "setting_row",
+                                ) { item ->
+                                    SystemSettingResultRow(item, onClick = { onOpenSystemSetting(item) })
+                                }
+                            }
+                        }
+                    }
+
+                    SearchSectionType.FILES -> {
+                        val showFiles = activeFilter == SearchFilterTab.FILES ||
+                            (state.query.isNotBlank() && state.localFiles.isNotEmpty())
+                        if (showFiles) {
+                            item(key = "files_header", contentType = "section_header") {
+                                SmallTitle(text = "本机文件 (${state.localFiles.size})", modifier = headingModifier)
+                            }
+                            if (!hasFilesPerm && activeFilter == SearchFilterTab.FILES && state.localFiles.isEmpty()) {
+                                item(key = "files_perm", contentType = "prompt") {
+                                    ActionPromptCard(
+                                        symbol = MiuixIcons.Symbol.File,
+                                        title = "授予存储/媒体权限",
+                                        summary = "检索允许访问的照片、视频和音频",
+                                        actionLabel = "授权",
+                                        onAction = { filesPermLauncher.launch(requiredFilePerms) },
+                                        modifier = cardModifier,
+                                    )
+                                }
+                            } else if (state.localFiles.isEmpty()) {
+                                item(key = "files_empty", contentType = "empty") {
+                                    Card(modifier = cardModifier) {
+                                        Text(
+                                            text = "未找到匹配的本机文件",
+                                            style = MiuixTheme.textStyles.body2,
+                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                            modifier = Modifier.padding(16.dp),
+                                        )
                                     }
-                                    item(key = "files_card") {
-                                        Card(
-                                            modifier = cardModifier.animateItem(
-                                                fadeInSpec = GlassMotion.fadeIn(),
-                                                fadeOutSpec = GlassMotion.fadeOut(),
-                                                placementSpec = GlassMotion.default(),
-                                            ),
-                                        ) {
-                                            Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                                                displayFiles.forEach { item ->
-                                                    LocalFileResultRow(item, onClick = { onOpenLocalFile(item) })
-                                                }
-                                            }
-                                        }
-                                    }
+                                }
+                            } else {
+                                val displayFiles = if (activeFilter == SearchFilterTab.FILES) {
+                                    state.localFiles
+                                } else {
+                                    state.localFiles.take(6)
+                                }
+                                groupedCardItems(
+                                    items = displayFiles,
+                                    keyPrefix = "file",
+                                    itemKey = { it.id },
+                                    contentType = "file_row",
+                                ) { item ->
+                                    LocalFileResultRow(item, onClick = { onOpenLocalFile(item) })
                                 }
                             }
                         }
@@ -1334,6 +1253,48 @@ fun SearchScreen(
             }
         }
     }
+}
+
+@Composable
+private fun ActionPromptCard(
+    symbol: VariableSymbol,
+    title: String,
+    summary: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SymbolBadge(symbol = symbol)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MiuixTheme.textStyles.body1,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = summary,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            TextButton(
+                text = actionLabel,
+                onClick = onAction,
+                colors = ButtonDefaults.textButtonColorsPrimary(),
+                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+            )
+        }
+    }
+}
 
 @Composable
 private fun SmsRow(
@@ -1343,7 +1304,7 @@ private fun SmsRow(
     onJieba: () -> Unit,
 ) {
     val dateLabel = remember(item.timestamp) {
-        SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(item.timestamp))
+        Instant.ofEpochMilli(item.timestamp).atZone(ZoneId.systemDefault()).format(SmsTimeFormatter)
     }
     Column(
         modifier = Modifier

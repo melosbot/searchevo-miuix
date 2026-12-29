@@ -7,6 +7,21 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.searchevo.miuix.OverlaySearchActivity
 
+internal fun TileService.launchFromTile(requestCode: Int, intent: Intent) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        val pending = PendingIntent.getActivity(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        startActivityAndCollapse(pending)
+    } else {
+        @Suppress("DEPRECATION")
+        startActivityAndCollapse(intent)
+    }
+}
+
 class MainTileService : TileService() {
 
     override fun onStartListening() {
@@ -22,17 +37,6 @@ class MainTileService : TileService() {
         val intent = Intent(this, OverlaySearchActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val pi = PendingIntent.getActivity(
-                this,
-                2001,
-                intent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            startActivityAndCollapse(pi)
-        } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(intent)
-        }
+        launchFromTile(2001, intent)
     }
 }

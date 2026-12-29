@@ -37,7 +37,9 @@ object QrCodeClassifier {
     private const val PKG_ALIPAY = "com.eg.android.AlipayGphone"
     private const val PKG_WECHAT = "com.tencent.mm"
 
-    private val aggregatePayHosts = listOf(
+    private val barcodeFormats = setOf("EAN_13", "EAN_8", "UPC_A", "UPC_E", "CODE_128", "CODE_39", "ITF")
+
+    private val aggregatePayHosts = setOf(
         "qr.95516.com",
         "qr.shouqianba.com",
         "pay.swiftpass.cn",
@@ -50,15 +52,17 @@ object QrCodeClassifier {
         "qr.abchina.com",
         "qr.boc.cn",
         "qr.cmbchina.com",
-        "cashier",
-        "pay",
     )
+
+    private val wifiSsidRegex = Regex("""(?:^|[;:])S:((?:\\.|[^;])*)""", RegexOption.IGNORE_CASE)
+    private val wifiPassRegex = Regex("""(?:^|[;:])P:((?:\\.|[^;])*)""", RegexOption.IGNORE_CASE)
+    private val wifiTypeRegex = Regex("""(?:^|[;:])T:((?:\\.|[^;])*)""", RegexOption.IGNORE_CASE)
 
     fun classify(raw: String, formatName: String): ParsedQrResult {
         val text = raw.trim()
         val lower = text.lowercase()
 
-        if (formatName in setOf("EAN_13", "EAN_8", "UPC_A", "UPC_E", "CODE_128", "CODE_39", "ITF")) {
+        if (formatName in barcodeFormats) {
             return ParsedQrResult(text, formatName, QrContentType.BARCODE)
         }
 
@@ -87,14 +91,15 @@ object QrCodeClassifier {
             return ParsedQrResult(text, formatName, QrContentType.WECHAT)
         }
 
-        if (
-            (lower.startsWith("http://") || lower.startsWith("https://")) &&
-            aggregatePayHosts.any { lower.contains(it) }
-        ) {
-            return ParsedQrResult(text, formatName, QrContentType.AGGREGATE_PAY)
+        if (lower.startsWith("http://") || lower.startsWith("https://")) {
+            val host = runCatching { Uri.parse(text).host?.lowercase().orEmpty() }.getOrDefault("")
+            if (host.isNotEmpty() && aggregatePayHosts.any { host == it || host.endsWith(".$it") }) {
+                return ParsedQrResult(text, formatName, QrContentType.AGGREGATE_PAY)
+            }
+            return ParsedQrResult(text, formatName, QrContentType.URL)
         }
 
-        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.contains("://")) {
+        if (lower.contains("://")) {
             return ParsedQrResult(text, formatName, QrContentType.URL)
         }
 
@@ -102,8 +107,7 @@ object QrCodeClassifier {
     }
 
     private fun parseWifi(raw: String): WifiQrInfo {
-        fun extract(key: String): String {
-            val regex = Regex("""(?:^|[;:])$key:((?:\\.|[^;])*)""", RegexOption.IGNORE_CASE)
+        fun extract(regex: Regex): String {
             return regex.find(raw)?.groupValues?.getOrNull(1)
                 ?.replace("\\;", ";")
                 ?.replace("\\:", ":")
@@ -111,9 +115,9 @@ object QrCodeClassifier {
                 .orEmpty()
         }
         return WifiQrInfo(
-            ssid = extract("S").ifBlank { "未知网络" },
-            password = extract("P"),
-            security = extract("T").ifBlank { "无加密" },
+            ssid = extract(wifiSsidRegex).ifBlank { "未知网络" },
+            password = extract(wifiPassRegex),
+            security = extract(wifiTypeRegex).ifBlank { "无加密" },
         )
     }
 

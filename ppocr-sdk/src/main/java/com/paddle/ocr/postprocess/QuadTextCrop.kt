@@ -33,9 +33,12 @@ object QuadTextCrop {
         // from the detected quad before perspective transform.
         val rectPoints = box.points.map { Point(it.x.toDouble(), it.y.toDouble()) }
         val rectInput = MatOfPoint2f()
-        rectInput.fromList(rectPoints)
-        val boundingBox = Imgproc.minAreaRect(rectInput)
-        rectInput.release()
+        val boundingBox = try {
+            rectInput.fromList(rectPoints)
+            Imgproc.minAreaRect(rectInput)
+        } finally {
+            rectInput.release()
+        }
 
         val boxPoints = Array(4) { Point() }
         boundingBox.points(boxPoints)
@@ -50,36 +53,51 @@ object QuadTextCrop {
         val dstH = max(heightLeft, heightRight).toInt().coerceAtLeast(1)
 
         val srcPts = MatOfPoint2f()
-        srcPts.fromList(ordered)
         val dstPts = MatOfPoint2f()
-        dstPts.fromList(
-            listOf(
-                Point(0.0, 0.0),
-                Point(dstW.toDouble(), 0.0),
-                Point(dstW.toDouble(), dstH.toDouble()),
-                Point(0.0, dstH.toDouble()),
+        val m = try {
+            srcPts.fromList(ordered)
+            dstPts.fromList(
+                listOf(
+                    Point(0.0, 0.0),
+                    Point(dstW.toDouble(), 0.0),
+                    Point(dstW.toDouble(), dstH.toDouble()),
+                    Point(0.0, dstH.toDouble()),
+                )
             )
-        )
-        val m = Imgproc.getPerspectiveTransform(srcPts, dstPts)
-        srcPts.release()
-        dstPts.release()
+            Imgproc.getPerspectiveTransform(srcPts, dstPts)
+        } finally {
+            srcPts.release()
+            dstPts.release()
+        }
 
         val dst = Mat(dstH, dstW, CvType.CV_8UC3)
-        Imgproc.warpPerspective(
-            src,
-            dst,
-            m,
-            Size(dstW.toDouble(), dstH.toDouble()),
-            Imgproc.INTER_CUBIC,
-            Core.BORDER_REPLICATE,
-        )
-        m.release()
+        try {
+            Imgproc.warpPerspective(
+                src,
+                dst,
+                m,
+                Size(dstW.toDouble(), dstH.toDouble()),
+                Imgproc.INTER_CUBIC,
+                Core.BORDER_REPLICATE,
+            )
+        } catch (t: Throwable) {
+            dst.release()
+            throw t
+        } finally {
+            m.release()
+        }
 
         if (dst.rows().toDouble() / dst.cols() >= VERTICAL_CROP_RATIO) {
             val rotated = Mat()
-            Core.rotate(dst, rotated, Core.ROTATE_90_COUNTERCLOCKWISE)
-            dst.release()
-            return rotated
+            try {
+                Core.rotate(dst, rotated, Core.ROTATE_90_COUNTERCLOCKWISE)
+                return rotated
+            } catch (t: Throwable) {
+                rotated.release()
+                throw t
+            } finally {
+                dst.release()
+            }
         }
         return dst
     }

@@ -1,7 +1,5 @@
 package com.searchevo.miuix.service
 
-import android.app.PendingIntent
-import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.searchevo.miuix.SearchEvoApp
@@ -26,18 +24,8 @@ class OcrTileService : TileService() {
         app.appScope.launch(Dispatchers.Main.immediate) {
             val engine = app.settingsStore.settingsFlow.first().ocrConfig.engine
             val intent = ActionRouter.buildScreenOcrIntent(this@OcrTileService, engine)
-            runCatching {
-                if (Build.VERSION.SDK_INT >= 34) {
-                    val pending = PendingIntent.getActivity(
-                        this@OcrTileService, 2004, intent,
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                    )
-                    startActivityAndCollapse(pending)
-                } else {
-                    @Suppress("DEPRECATION")
-                    startActivityAndCollapse(intent)
-                }
-            }.onFailure { ActionRouter.openScreenOcr(this@OcrTileService, engine) }
+            runCatching { launchFromTile(2004, intent) }
+                .onFailure { ActionRouter.openScreenOcr(this@OcrTileService, engine) }
         }
     }
 }

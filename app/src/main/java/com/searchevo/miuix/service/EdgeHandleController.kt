@@ -1,8 +1,12 @@
 package com.searchevo.miuix.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -10,6 +14,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -20,11 +25,12 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import com.searchevo.miuix.ConfirmFreezeActivity
 import com.searchevo.miuix.ForegroundFreeformActivity
 import com.searchevo.miuix.MainActivity
-import com.searchevo.miuix.R
 import com.searchevo.miuix.OverlaySearchActivity
+import com.searchevo.miuix.R
 import com.searchevo.miuix.SearchEvoApp
 import com.searchevo.miuix.data.ActionRouter
 import com.searchevo.miuix.data.AppShortcutItem
@@ -42,12 +48,18 @@ import com.searchevo.miuix.data.WheelSlotType
 import com.searchevo.miuix.data.hasSubmenu
 import com.searchevo.miuix.data.isPublishedDynamicShortcut
 import com.searchevo.miuix.data.isShellShortcut
-import com.searchevo.miuix.ui.shortcutLaunchFailureMessage
+import com.searchevo.miuix.ui.resolveFeedback
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 /**
@@ -60,6 +72,12 @@ class EdgeHandleController(
     private val clock: () -> Long = SystemClock::uptimeMillis,
 ) {
     private enum class HapticStrength { LIGHT, MEDIUM, STRONG }
+
+    private data class IconPrewarmKey(
+        val displayMode: ItemDisplayMode,
+        val iconSizePx: Int,
+        val slotSpecs: List<String>,
+    )
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val attachedViews = mutableListOf<View>()
@@ -75,11 +93,73 @@ class EdgeHandleController(
     private val holdHandler = Handler(Looper.getMainLooper())
     private var holdRunnable: Runnable? = null
 
+    private val prewarmScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var prewarmJob: Job? = null
+    @Volatile
+    private var prewarmedKey: IconPrewarmKey? = null
+    @Volatile
+    private var prewarmedLevel1Icons: List<Bitmap?>? = null
+    @Volatile
+    private var prewarmedSubmenuIcons: Map<Int, List<Bitmap?>>? = null
+
+    private var screenReceiverRegistered: Boolean = false
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            when (action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    if (pm?.isInteractive == true) return
+                    setScreenInteractive(false)
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    setScreenInteractive(true)
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                    if (pm?.isInteractive != false && km?.isKeyguardLocked != true) {
+                        setScreenInteractive(true)
+                    }
+                }
+            }
+        }
+    }
+
     internal val hasPendingHoldTimer: Boolean
         get() = holdRunnable != null
 
     @Volatile
     private var screenInteractive: Boolean = true
+
+    fun startScreenStateTracking() {
+        if (!screenReceiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            }
+            ContextCompat.registerReceiver(context, screenStateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            screenReceiverRegistered = true
+        }
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val unlockedInteractive = (pm?.isInteractive != false) && (km?.isKeyguardLocked != true)
+        setScreenInteractive(unlockedInteractive)
+    }
+
+    fun release() {
+        if (screenReceiverRegistered) {
+            runCatching { context.unregisterReceiver(screenStateReceiver) }
+            screenReceiverRegistered = false
+        }
+        prewarmJob?.cancel()
+        prewarmJob = null
+        prewarmedKey = null
+        prewarmedLevel1Icons = null
+        prewarmedSubmenuIcons = null
+        prewarmScope.cancel()
+        clear()
+    }
 
     fun setScreenInteractive(interactive: Boolean) {
         if (screenInteractive == interactive) return
@@ -130,6 +210,8 @@ class EdgeHandleController(
         val isLandscape = currentOrientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         if (config.hideInLandscape && isLandscape) return
 
+        scheduleIconPrewarm(config, wheelSlots, wheelDisplayMode)
+
         val (screenW, screenH) = getScreenSize()
         val density = context.resources.displayMetrics.density
         val corner = config.normalizedCornerSize()
@@ -171,6 +253,77 @@ class EdgeHandleController(
         }
     }
 
+    private fun buildIconPrewarmKey(
+        config: EdgeConfig,
+        wheelSlots: List<WheelSlotItem>,
+        displayMode: ItemDisplayMode,
+    ): IconPrewarmKey {
+        val density = context.resources.displayMetrics.density
+        val orbPx = config.wheelOrbSizeDp.coerceIn(42, 68) * density
+        val iconRatio = if (config.wheelTransparentOrbs) 0.78f else 0.56f
+        val iconSizePx = (orbPx * iconRatio * 1.4f).toInt().coerceIn(96, 256)
+        val specs = wheelSlots.map { slot ->
+            val childSpecs = if (slot.hasSubmenu) {
+                slot.children.joinToString(",") { c ->
+                    "${c.type.ordinal}:${c.action.ordinal}:${c.packageName}:${c.customIconPath}:${c.isShellShortcut}"
+                }
+            } else ""
+            "${slot.type.ordinal}:${slot.action.ordinal}:${slot.packageName}:${slot.customIconPath}:${slot.isShellShortcut}|$childSpecs"
+        }
+        return IconPrewarmKey(displayMode, iconSizePx, specs)
+    }
+
+    private fun scheduleIconPrewarm(
+        config: EdgeConfig,
+        wheelSlots: List<WheelSlotItem>,
+        displayMode: ItemDisplayMode,
+    ) {
+        if (config.triggerMode != EdgeTriggerMode.PIE_WHEEL ||
+            displayMode == ItemDisplayMode.TEXT_ONLY ||
+            wheelSlots.isEmpty()
+        ) {
+            prewarmJob?.cancel()
+            prewarmJob = null
+            prewarmedKey = null
+            prewarmedLevel1Icons = null
+            prewarmedSubmenuIcons = null
+            return
+        }
+        val key = buildIconPrewarmKey(config, wheelSlots, displayMode)
+        if (key == prewarmedKey && prewarmedLevel1Icons != null) return
+
+        prewarmJob?.cancel()
+        prewarmedKey = key
+        prewarmedLevel1Icons = null
+        prewarmedSubmenuIcons = null
+        val slotsSnapshot = wheelSlots.toList()
+        prewarmJob = prewarmScope.launch {
+            val l1 = withContext(Dispatchers.IO) {
+                slotsSnapshot.map { WheelIconLoader.loadSlotIcon(context, it, key.iconSizePx) }
+            }
+            if (prewarmedKey != key) return@launch
+            prewarmedLevel1Icons = l1
+            cornerWheel?.updateIcons(l1)
+            activeWheelView?.takeIf { it !== cornerWheel }?.updateIcons(l1)
+
+            if (slotsSnapshot.any { it.hasSubmenu }) {
+                val l2 = withContext(Dispatchers.IO) {
+                    buildMap {
+                        slotsSnapshot.forEachIndexed { idx, slot ->
+                            if (slot.hasSubmenu) {
+                                put(idx, slot.children.map { WheelIconLoader.loadSlotIcon(context, it, key.iconSizePx) })
+                            }
+                        }
+                    }
+                }
+                if (prewarmedKey != key) return@launch
+                prewarmedSubmenuIcons = l2
+                cornerWheel?.updateIcons(l1, l2)
+                activeWheelView?.takeIf { it !== cornerWheel }?.updateIcons(l1, l2)
+            }
+        }
+    }
+
     fun onConfigurationChanged() {
         lastConfig?.let {
             applyConfig(it, currentWheelSlots, currentWheelDisplayMode, lastGlassStyle, forceRebuild = true)
@@ -208,6 +361,8 @@ class EdgeHandleController(
         cornerBounds: Rect? = null,
         screenBounds: Rect? = cornerBounds,
     ): PieWheelOverlayView? {
+        val cachedL1 = prewarmedLevel1Icons?.takeIf { it.size == currentWheelSlots.size }
+        val cachedL2 = prewarmedSubmenuIcons
         val wheel = PieWheelOverlayView(
             context = context,
             slots = currentWheelSlots,
@@ -223,6 +378,9 @@ class EdgeHandleController(
             hideCenterHub = config.wheelHideCenterHub,
             glassStyle = lastGlassStyle,
             screenBounds = screenBounds,
+            initialIcons = cachedL1,
+            initialSubmenuIcons = cachedL2,
+            clock = clock,
         )
         val useBlur = lastGlassStyle.enableGlassBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
         val wheelFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -257,7 +415,17 @@ class EdgeHandleController(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val params = wheel.layoutParams as WindowManager.LayoutParams
         if (params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND == 0) return
-        val radius = (wheel.windowBlurRadiusPx * wheel.alpha).roundToInt()
+        val maxRadius = wheel.windowBlurRadiusPx
+        val alpha = wheel.alpha
+        // Quantize blur into 6 discrete steps + 0.14 deadzone to avoid 40-50 WMS IPCs per swipe.
+        val radius = when {
+            maxRadius <= 0 || alpha < 0.14f -> 0
+            alpha >= 0.99f -> maxRadius
+            else -> {
+                val step = (maxRadius / 6f).coerceAtLeast(1f)
+                (round((maxRadius * alpha) / step) * step).roundToInt().coerceIn(1, maxRadius)
+            }
+        }
         if (radius == params.blurBehindRadius) return
         params.blurBehindRadius = radius
         runCatching { windowManager.updateViewLayout(wheel, params) }
@@ -309,10 +477,13 @@ class EdgeHandleController(
                 }
             }
             WheelSubmenuState.Transition.ProgressChanged -> {
+                val clampedHoldMs = config.wheelSubmenuHoldMs.coerceIn(EdgeConfig.SUBMENU_HOLD_MS_RANGE)
                 wheel.setHoldIndicator(
                     slotIndex = submenuState.holdSlotIndex,
                     progress = submenuState.holdProgress,
                     visible = submenuState.showHoldProgress,
+                    startMs = submenuState.holdStartMs,
+                    durationMs = clampedHoldMs,
                 )
                 scheduleHoldTick(wheel, config, isCorner)
             }
@@ -670,6 +841,20 @@ class EdgeHandleController(
             return null
         }
 
+        private suspend fun resolveForegroundPackage(context: Context): String? {
+            val repo = SearchEvoApp.instance.searchRepository
+            val launchers = repo.homeLauncherPackages()
+            val a11yPkg = EvoAccessibilityService.instance?.getForegroundPackageName()
+                ?.takeIf { it != context.packageName && it !in launchers }
+            return a11yPkg ?: repo.detectForegroundPackageWithRoot()
+        }
+
+        private fun postToast(context: Context, message: CharSequence, duration: Int = Toast.LENGTH_SHORT) {
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(context.applicationContext, message, duration).show()
+            }
+        }
+
         fun dispatchWheelSlot(context: Context, slot: WheelSlotItem) {
             when (slot.type) {
                 WheelSlotType.BUILTIN -> dispatchAction(context, slot.action)
@@ -695,7 +880,7 @@ class EdgeHandleController(
                                     customIconPath = slot.customIconPath,
                                 ),
                             )
-                            showWheelShortcutFeedback(context, slot.label, isShell = true, result = result)
+                            handleWheelShortcutResult(context, slot.label, isShell = true, result = result)
                             return@launch
                         }
                         if (slot.type == WheelSlotType.SHORTCUT && slot.publishedShortcutId.isNotEmpty()) {
@@ -704,7 +889,7 @@ class EdgeHandleController(
                                     it.isPublishedDynamicShortcut
                             }?.let {
                                 val result = SearchEvoApp.instance.searchRepository.launchShortcut(it)
-                                showWheelShortcutFeedback(context, slot.label, isShell = false, result = result)
+                                handleWheelShortcutResult(context, slot.label, isShell = false, result = result)
                             }
                             return@launch
                         }
@@ -738,9 +923,9 @@ class EdgeHandleController(
                                     packageName = slot.packageName,
                                     uri = slot.uri,
                                     customIconPath = slot.customIconPath,
-                                )
+                                ),
                             )
-                            showWheelShortcutFeedback(context, slot.label, isShell = false, result = result)
+                            handleWheelShortcutResult(context, slot.label, isShell = false, result = result)
                         } else if (slot.packageName.isNotBlank()) {
                             SearchEvoApp.instance.searchRepository.launchApp(slot.packageName)
                         }
@@ -749,30 +934,18 @@ class EdgeHandleController(
             }
         }
 
-        private fun showWheelShortcutFeedback(
+        private suspend fun handleWheelShortcutResult(
             context: Context,
             label: String,
             isShell: Boolean,
             result: ShortcutLaunchResult,
         ) {
-            val customToast = when (result) {
-                is ShortcutLaunchResult.Launched -> result.toastMessage
-                is ShortcutLaunchResult.Failed -> result.toastMessage
+            if (result is ShortcutLaunchResult.Launched && result.unfrozenPackage != null) {
+                SearchEvoApp.instance.searchRepository.refreshSinglePackage(result.unfrozenPackage)
             }
-            val toastLong = when (result) {
-                is ShortcutLaunchResult.Launched -> result.toastLong
-                is ShortcutLaunchResult.Failed -> result.toastLong
-            }
-            val message = when {
-                customToast != null -> customToast.ifEmpty { return }
-                result is ShortcutLaunchResult.Launched -> if (isShell) "已执行「$label」" else null
-                result is ShortcutLaunchResult.Failed -> shortcutLaunchFailureMessage(result.reason)
-                else -> null
-            } ?: return
-            val duration = if (toastLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
-            Handler(Looper.getMainLooper()).post {
-                Toast.makeText(context.applicationContext, message, duration).show()
-            }
+            val feedback = result.resolveFeedback(label = label, isShell = isShell) ?: return
+            val duration = if (feedback.isLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+            postToast(context, feedback.message, duration)
         }
 
         fun dispatchAction(context: Context, action: EdgeTriggerAction) {
@@ -814,35 +987,21 @@ class EdgeHandleController(
                 }
                 EdgeTriggerAction.FREEFORM_FOREGROUND -> {
                     SearchEvoApp.instance.appScope.launch {
-                        val repo = SearchEvoApp.instance.searchRepository
-                        val launchers = repo.homeLauncherPackages()
-                        val a11yPkg = EvoAccessibilityService.instance?.getForegroundPackageName()
-                            ?.takeIf { it != context.packageName && it !in launchers }
-                        val pkg = a11yPkg ?: repo.detectForegroundPackageWithRoot()
+                        val pkg = resolveForegroundPackage(context)
                         if (pkg.isNullOrBlank()) {
-                            Handler(Looper.getMainLooper()).post {
-                                Toast.makeText(context.applicationContext, "未检测到可小窗的前台应用", Toast.LENGTH_SHORT).show()
-                            }
+                            postToast(context, "未检测到可小窗的前台应用")
                             return@launch
                         }
                         if (!ForegroundFreeformActivity.open(context, pkg)) {
-                            Handler(Looper.getMainLooper()).post {
-                                Toast.makeText(context.applicationContext, R.string.foreground_freeform_failed, Toast.LENGTH_SHORT).show()
-                            }
+                            postToast(context, context.getString(R.string.foreground_freeform_failed))
                         }
                     }
                 }
                 EdgeTriggerAction.FREEZE_FOREGROUND -> {
                     SearchEvoApp.instance.appScope.launch {
-                        val repo = SearchEvoApp.instance.searchRepository
-                        val launchers = repo.homeLauncherPackages()
-                        val a11yPkg = EvoAccessibilityService.instance?.getForegroundPackageName()
-                            ?.takeIf { it != context.packageName && it !in launchers }
-                        val pkg = a11yPkg ?: repo.detectForegroundPackageWithRoot()
+                        val pkg = resolveForegroundPackage(context)
                         if (pkg.isNullOrBlank()) {
-                            Handler(Looper.getMainLooper()).post {
-                                Toast.makeText(context.applicationContext, "未找到可冻结的前台应用", Toast.LENGTH_SHORT).show()
-                            }
+                            postToast(context, "未找到可冻结的前台应用")
                         } else {
                             val confirmation = Intent(context, ConfirmFreezeActivity::class.java).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

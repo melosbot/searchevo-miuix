@@ -11,8 +11,8 @@ import com.jwg.copyevo.AppSettings
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 object FileLog {
@@ -20,8 +20,8 @@ object FileLog {
     private const val MIME_TYPE = "text/plain"
 
     private val lock = Any()
-    private val timestampFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
-    private val fileNameFormat = SimpleDateFormat("'CopyEVO-MIUIX-'yyyyMMdd-HHmmss'.log'", Locale.US)
+    private val timestampFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+    private val fileNameFormat = DateTimeFormatter.ofPattern("'CopyEVO-MIUIX-'yyyyMMdd-HHmmss'.log'", Locale.US)
 
     @Volatile
     private var appContext: Context? = null
@@ -93,7 +93,7 @@ object FileLog {
     }
 
     private fun createLogTarget(context: Context) {
-        val fileName = fileNameFormat.format(Date())
+        val fileName = fileNameFormat.format(LocalDateTime.now())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
@@ -127,7 +127,7 @@ object FileLog {
         val context = appContext ?: return
         if (!enabled) return
         val line = buildString {
-            append(timestampFormat.format(Date()))
+            append(timestampFormat.format(LocalDateTime.now()))
             append(' ')
             append(level)
             append('/')
@@ -160,7 +160,7 @@ object FileLog {
 
     private fun appendFallback(context: Context, line: String) {
         if (fallbackFile == null) {
-            val fileName = fileNameFormat.format(Date())
+            val fileName = fileNameFormat.format(LocalDateTime.now())
             val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
             fallbackFile = File(dir, fileName)
         }

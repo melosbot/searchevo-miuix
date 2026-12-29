@@ -203,7 +203,7 @@ internal class DefaultRootShellExecutor : RootShellExecutor {
     ): ProcessOutcome = runInterruptible(Dispatchers.IO) {
         var process: Process? = null
         var drainThread: Thread? = null
-        val captured = StringBuilder()
+        val captured = StringBuffer()
         val lastToast = AtomicReference<Pair<String, Boolean>?>(null)
         val lastCustomTabUrl = AtomicReference<String?>(null)
 
@@ -297,15 +297,29 @@ internal class FallbackRootShellExecutor(
     context: Context,
     private val root: RootShellExecutor = DefaultRootShellExecutor(),
     private val shizuku: RootShellExecutor = ShizukuShellExecutor(context.applicationContext),
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : RootShellExecutor {
 
+    @Volatile
+    private var rootUnavailableUntilMs: Long = 0L
+
     override suspend fun execute(command: String, timeoutMs: Long): RootShellResult {
+        val now = clock()
+        if (now < rootUnavailableUntilMs) {
+            return shizuku.execute(command, timeoutMs)
+        }
         val rootResult = root.execute(command, timeoutMs)
         return if (rootResult.status == RootShellStatus.ROOT_UNAVAILABLE) {
+            rootUnavailableUntilMs = clock() + ROOT_UNAVAILABLE_CACHE_MS
             shizuku.execute(command, timeoutMs)
         } else {
+            rootUnavailableUntilMs = 0L
             rootResult
         }
+    }
+
+    private companion object {
+        const val ROOT_UNAVAILABLE_CACHE_MS = 20_000L
     }
 }
 
@@ -330,11 +344,13 @@ internal class ShizukuShellExecutor(
     private var connection: ServiceConnection? = null
 
     override suspend fun execute(command: String, timeoutMs: Long): RootShellResult = withContext(Dispatchers.IO) {
-        if (command.trim().isEmpty()) return@withContext RootShellResult(RootShellStatus.FAILED)
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) return@withContext RootShellResult(RootShellStatus.FAILED)
         if (!ensurePermission()) return@withContext RootShellResult(RootShellStatus.ROOT_UNAVAILABLE)
 
         val remote = obtainService() ?: return@withContext RootShellResult(RootShellStatus.ROOT_UNAVAILABLE)
-        val bundle = runCatching { remote.execute(command, timeoutMs) }.getOrElse {
+        val wrapped = ShellToastDirective.wrapCommand(trimmed)
+        val bundle = runCatching { remote.execute(wrapped, timeoutMs) }.getOrElse {
             clearDisconnectedService()
             return@withContext RootShellResult(RootShellStatus.ROOT_UNAVAILABLE)
         }
@@ -404,10 +420,21 @@ internal class ShizukuShellExecutor(
         runCatching { Shizuku.unbindUserService(userServiceArgs, oldConnection, false) }
     }
 
-    private fun fromRemoteBundle(bundle: android.os.Bundle): RootShellResult {
+    internal fun fromRemoteBundle(bundle: android.os.Bundle): RootShellResult {
         val output = bundle.getString(ShizukuShellProtocol.KEY_OUTPUT).orEmpty()
-        val toast = output.lineSequence().mapNotNull(ShellToastDirective::parseLine).lastOrNull()
-        val customTab = output.lineSequence().mapNotNull(ShellCustomTabDirective::parseLine).lastOrNull()
+        val hasDirectToast = bundle.containsKey(ShizukuShellProtocol.KEY_TOAST_MESSAGE)
+        val toastMessage = if (hasDirectToast) {
+            bundle.getString(ShizukuShellProtocol.KEY_TOAST_MESSAGE)
+        } else {
+            output.lineSequence().mapNotNull(ShellToastDirective::parseLine).lastOrNull()?.first
+        }
+        val toastLong = if (hasDirectToast) {
+            bundle.getBoolean(ShizukuShellProtocol.KEY_TOAST_LONG, false)
+        } else {
+            output.lineSequence().mapNotNull(ShellToastDirective::parseLine).lastOrNull()?.second ?: false
+        }
+        val customTab = bundle.getString(ShizukuShellProtocol.KEY_CUSTOM_TAB_URL)
+            ?: output.lineSequence().mapNotNull(ShellCustomTabDirective::parseLine).lastOrNull()
         val status = when (bundle.getInt(ShizukuShellProtocol.KEY_STATUS, ShizukuShellProtocol.STATUS_FAILED)) {
             ShizukuShellProtocol.STATUS_SUCCESS -> RootShellStatus.SUCCESS
             ShizukuShellProtocol.STATUS_TIMEOUT -> RootShellStatus.TIMEOUT
@@ -416,8 +443,8 @@ internal class ShizukuShellExecutor(
         return RootShellResult(
             status = status,
             exitCode = bundle.getInt(ShizukuShellProtocol.KEY_EXIT_CODE, -1),
-            toastMessage = toast?.first,
-            toastLong = toast?.second ?: false,
+            toastMessage = toastMessage,
+            toastLong = toastLong,
             customTabUrl = customTab,
             output = output,
         )

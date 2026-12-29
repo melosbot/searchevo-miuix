@@ -10,10 +10,14 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.Process
 import androidx.core.content.ContextCompat
+import com.searchevo.miuix.data.IconStorage
 import com.searchevo.miuix.data.JiebaSegmenter
 import com.searchevo.miuix.data.SearchRepository
 import com.searchevo.miuix.data.SettingsStore
 import com.searchevo.miuix.ocr.CopyEvoOcrEngine
+import com.searchevo.miuix.ui.components.BuiltinActionIcons
+import com.searchevo.miuix.ui.components.IconLibraryRenderer
+import com.searchevo.miuix.ui.components.LucideIconsCatalog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -94,14 +98,20 @@ class SearchEvoApp : Application() {
         super.onTrimMemory(level)
         if (!isPrimaryProcess) return
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
-            searchRepository.trimUiCaches(keepRecentIcons = level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
-            if (jiebaDelegate.isInitialized()) {
-                jiebaDelegate.value.trimMemory()
-            }
+            val keepRecent = level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+            searchRepository.trimUiCaches(keepRecentIcons = keepRecent)
+            IconStorage.trimMemory(keepRecent = keepRecent)
         }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
             level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
+            // Keep Jieba dictionary warm across ordinary app switches; evict on real background pressure.
+            if (jiebaDelegate.isInitialized()) {
+                jiebaDelegate.value.trimMemory()
+            }
+            BuiltinActionIcons.trimMemory()
+            LucideIconsCatalog.trimMemory()
+            IconLibraryRenderer.trimMemory()
             CopyEvoOcrEngine.trimMemory()
         }
     }
@@ -110,6 +120,10 @@ class SearchEvoApp : Application() {
         super.onLowMemory()
         if (isPrimaryProcess) {
             searchRepository.trimUiCaches()
+            IconStorage.trimMemory(keepRecent = false)
+            BuiltinActionIcons.trimMemory()
+            LucideIconsCatalog.trimMemory()
+            IconLibraryRenderer.trimMemory()
             if (jiebaDelegate.isInitialized()) {
                 jiebaDelegate.value.trimMemory()
             }

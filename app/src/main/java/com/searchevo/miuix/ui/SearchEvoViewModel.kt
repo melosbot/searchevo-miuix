@@ -19,6 +19,7 @@ import com.searchevo.miuix.data.ContactItem
 import com.searchevo.miuix.data.CopyDirectMatch
 import com.searchevo.miuix.data.EdgeConfig
 import com.searchevo.miuix.data.EngineTags
+import com.searchevo.miuix.data.IconStorage
 import com.searchevo.miuix.data.InstalledApp
 import com.searchevo.miuix.data.ItemDisplayMode
 import com.searchevo.miuix.data.LocalFileItem
@@ -32,6 +33,7 @@ import com.searchevo.miuix.data.SearchSectionType
 import com.searchevo.miuix.data.ShortcutLaunchResult
 import com.searchevo.miuix.data.ShortcutScanResult
 import com.searchevo.miuix.data.SmsItem
+import com.searchevo.miuix.data.SuggestionFetcher
 import com.searchevo.miuix.data.SuggestionSourceOption
 import com.searchevo.miuix.data.SystemSettingItem
 import com.searchevo.miuix.data.ThemeModeOption
@@ -44,6 +46,7 @@ import com.searchevo.miuix.data.sortShortcutsByPriority
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -186,12 +189,16 @@ class SearchEvoViewModel : ViewModel() {
 
     private data class SearchSettingsSlice(
         val engines: List<SearchEngine>,
-        val shortcuts: List<AppShortcutItem>,
-        val pinnedShortcutIds: List<String>,
-        val shortcutUsageCounts: Map<String, Int>,
         val enableCalculator: Boolean,
         val enableContactsSearch: Boolean,
         val enableSmsSearch: Boolean,
+        val disabledSections: Set<SearchSectionType>,
+    )
+
+    private data class LocalSourceSettingsSlice(
+        val shortcuts: List<AppShortcutItem>,
+        val pinnedShortcutIds: List<String>,
+        val shortcutUsageCounts: Map<String, Int>,
         val disabledSections: Set<SearchSectionType>,
     )
 
@@ -228,12 +235,18 @@ class SearchEvoViewModel : ViewModel() {
     private val searchSettingsFlow = settings.map { s ->
         SearchSettingsSlice(
             engines = sortEnginesByPriority(s.engines, s.pinnedEngineIds, s.engineUsageCounts),
-            shortcuts = s.shortcuts,
-            pinnedShortcutIds = s.pinnedShortcutIds,
-            shortcutUsageCounts = s.shortcutUsageCounts,
             enableCalculator = s.enableCalculator,
             enableContactsSearch = s.enableContactsSearch,
             enableSmsSearch = s.enableSmsSearch,
+            disabledSections = s.disabledSections,
+        )
+    }.distinctUntilChanged()
+
+    private val localSourceSettingsFlow = settings.map { s ->
+        LocalSourceSettingsSlice(
+            shortcuts = s.shortcuts,
+            pinnedShortcutIds = s.pinnedShortcutIds,
+            shortcutUsageCounts = s.shortcutUsageCounts,
             disabledSections = s.disabledSections,
         )
     }.distinctUntilChanged()
@@ -250,7 +263,7 @@ class SearchEvoViewModel : ViewModel() {
     // A cold shortcut/settings index or a large browser history must not hold up an app hit.
     // Package changes also invalidate the installed-shortcut filter.
     private val localResults = combine(
-        queryFlow, _filter, searchSettingsFlow, _allBrowserEntries, repository.rawAppCatalog,
+        queryFlow, _filter, localSourceSettingsFlow, _allBrowserEntries, repository.rawAppCatalog,
     ) { query, tab, slice, entries, _ ->
         searchOtherSources(query, tab, slice, entries)
     }.flowOn(Dispatchers.Default).onStart { emit(LocalResults()) }
@@ -258,7 +271,7 @@ class SearchEvoViewModel : ViewModel() {
     private fun searchOtherSources(
         query: String,
         tab: SearchFilterTab,
-        slice: SearchSettingsSlice,
+        slice: LocalSourceSettingsSlice,
         entries: List<BrowserEntry>,
     ): LocalResults {
         fun enabled(section: SearchSectionType) = section !in slice.disabledSections &&
@@ -410,15 +423,6 @@ class SearchEvoViewModel : ViewModel() {
         viewModelScope.launch { store.recordContactUse(contactId) }
     }
 
-    fun refreshAll() {
-        viewModelScope.launch {
-            repository.invalidatePackageCache()
-            repository.ensureAppCatalogLoaded(forceRefresh = true)
-            refreshSearchSources()
-            refreshClipboard()
-        }
-    }
-
     fun openSystemSetting(item: SystemSettingItem): Boolean = repository.openSystemSetting(item)
 
     fun openLocalFile(item: LocalFileItem): Boolean = repository.openLocalFile(item)
@@ -452,10 +456,6 @@ class SearchEvoViewModel : ViewModel() {
         viewModelScope.launch { store.togglePinApp(packageName) }
     }
 
-    fun movePinnedApp(packageName: String, moveUp: Boolean) {
-        viewModelScope.launch { store.movePinnedApp(packageName, moveUp) }
-    }
-
     fun setPinnedAppOrder(order: List<String>) {
         viewModelScope.launch { store.setPinnedAppOrder(order) }
     }
@@ -468,10 +468,6 @@ class SearchEvoViewModel : ViewModel() {
         viewModelScope.launch { store.toggleSection(type, enabled) }
     }
 
-    fun moveSection(type: SearchSectionType, moveUp: Boolean) {
-        viewModelScope.launch { store.moveSection(type, moveUp) }
-    }
-
     fun setSectionOrder(order: List<SearchSectionType>) {
         viewModelScope.launch { store.setSectionOrder(order) }
     }
@@ -482,10 +478,6 @@ class SearchEvoViewModel : ViewModel() {
 
     fun setWheelSlotsOrder(order: List<WheelSlotItem>) {
         viewModelScope.launch { store.setWheelSlotsOrder(order) }
-    }
-
-    fun setShortcutsOrderByIds(orderedVisibleIds: List<String>) {
-        viewModelScope.launch { store.setShortcutsOrderByIds(orderedVisibleIds) }
     }
 
     fun togglePinEngine(engineId: String) {
@@ -539,14 +531,6 @@ class SearchEvoViewModel : ViewModel() {
         viewModelScope.launch { store.update { it.copy(enableGlassBlur = enabled) } }
     }
 
-    fun setEnableContactsSearch(enabled: Boolean) {
-        viewModelScope.launch { store.toggleSection(SearchSectionType.CONTACTS, enabled) }
-    }
-
-    fun setEnableSmsSearch(enabled: Boolean) {
-        viewModelScope.launch { store.toggleSection(SearchSectionType.SMS, enabled) }
-    }
-
     fun setEnableCalculator(enabled: Boolean) {
         viewModelScope.launch { store.update { it.copy(enableCalculator = enabled) } }
     }
@@ -569,14 +553,6 @@ class SearchEvoViewModel : ViewModel() {
 
     fun removeWheelSlot(id: String) {
         viewModelScope.launch { store.removeWheelSlot(id) }
-    }
-
-    fun moveWheelSlot(id: String, moveUp: Boolean) {
-        viewModelScope.launch { store.moveWheelSlot(id, moveUp) }
-    }
-
-    fun reorderWheelSlots(fromIndex: Int, toIndex: Int) {
-        viewModelScope.launch { store.reorderWheelSlots(fromIndex, toIndex) }
     }
 
     fun resetDefaultWheelSlots() {
@@ -672,43 +648,60 @@ class SearchEvoViewModel : ViewModel() {
     }
 
     fun setSuggestionSource(source: SuggestionSourceOption) {
+        SuggestionFetcher.resetBackoff()
         viewModelScope.launch { store.setSuggestionSource(source) }
     }
 
     fun saveEngine(engine: SearchEngine) {
-        viewModelScope.launch { store.addOrUpdateEngine(engine) }
+        viewModelScope.launch {
+            store.addOrUpdateEngine(engine)
+            pruneUnusedIcons()
+        }
     }
 
     fun deleteEngine(id: String) {
-        viewModelScope.launch { store.deleteEngine(id) }
-    }
-
-    fun moveEngine(id: String, moveUp: Boolean) {
-        viewModelScope.launch { store.moveEngine(id, moveUp) }
-    }
-
-    fun reorderEngines(fromIndex: Int, toIndex: Int) {
-        viewModelScope.launch { store.reorderEngines(fromIndex, toIndex) }
-    }
-
-    fun reorderShortcutsById(fromId: String, toId: String) {
-        viewModelScope.launch { store.reorderShortcutsById(fromId, toId) }
+        viewModelScope.launch {
+            store.deleteEngine(id)
+            pruneUnusedIcons()
+        }
     }
 
     fun resetDefaultEngines() {
-        viewModelScope.launch { store.resetDefaultEngines() }
+        viewModelScope.launch {
+            store.resetDefaultEngines()
+            pruneUnusedIcons()
+        }
     }
 
     fun saveShortcut(shortcut: AppShortcutItem) {
-        viewModelScope.launch { store.addOrUpdateShortcut(shortcut) }
+        viewModelScope.launch {
+            store.addOrUpdateShortcut(shortcut)
+            pruneUnusedIcons()
+        }
     }
 
     fun deleteShortcut(id: String) {
-        viewModelScope.launch { store.deleteShortcut(id) }
+        viewModelScope.launch {
+            store.deleteShortcut(id)
+            pruneUnusedIcons()
+        }
     }
 
     fun restorePresetShortcuts() {
         viewModelScope.launch { store.restorePresetShortcuts() }
+    }
+
+    /** Defer automatic startup shortcut scanning so cold launch stays instant. */
+    fun scheduleStartupShortcutScan() {
+        viewModelScope.launch {
+            val prefs = app.getSharedPreferences(SCAN_META_PREFS, android.content.Context.MODE_PRIVATE)
+            val lastScan = prefs.getLong(KEY_LAST_SHORTCUT_SCAN_MS, 0L)
+            val now = System.currentTimeMillis()
+            val hasDiscovered = store.settingsFlow.first().shortcuts.any { it.id.startsWith("sys_") }
+            if (hasDiscovered && now - lastScan < STARTUP_RESCAN_INTERVAL_MS) return@launch
+            delay(STARTUP_SCAN_DELAY_MS)
+            scanLauncherShortcuts()
+        }
     }
 
     fun scanLauncherShortcuts(onComplete: ((result: ShortcutScanResult, addedCount: Int) -> Unit)? = null) {
@@ -720,6 +713,8 @@ class SearchEvoViewModel : ViewModel() {
                 val includeRootDynamic = store.settingsFlow.first().enableRootBrowserSync
                 val result = repository.scanLauncherAppShortcuts(includeRootDynamic)
                 val added = if (result.items.isNotEmpty()) store.mergeDiscoveredShortcuts(result.items) else 0
+                app.getSharedPreferences(SCAN_META_PREFS, android.content.Context.MODE_PRIVATE)
+                    .edit().putLong(KEY_LAST_SHORTCUT_SCAN_MS, System.currentTimeMillis()).apply()
                 _shortcutScanNotice.value = if (includeRootDynamic) {
                     "静态 ${result.staticCount} · 动态 ${result.dynamicCount}（新增 $added）"
                 } else {
@@ -749,8 +744,21 @@ class SearchEvoViewModel : ViewModel() {
             val (summary, restored) = BackupManager.importBackupFromUri(app, uri, settings.value)
             if (summary.success && restored != null) {
                 store.replaceSettings(restored)
+                pruneUnusedIcons()
             }
             onDone(summary)
         }
+    }
+
+    private suspend fun pruneUnusedIcons() {
+        val current = store.currentSnapshot() ?: return
+        IconStorage.pruneUnusedIcons(app, store.collectReferencedIconPaths(current))
+    }
+
+    private companion object {
+        const val SCAN_META_PREFS = "searchevo_scan_meta"
+        const val KEY_LAST_SHORTCUT_SCAN_MS = "last_shortcut_scan_ms"
+        const val STARTUP_RESCAN_INTERVAL_MS = 24L * 60L * 60L * 1000L
+        const val STARTUP_SCAN_DELAY_MS = 2_200L
     }
 }

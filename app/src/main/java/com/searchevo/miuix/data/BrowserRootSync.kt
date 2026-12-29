@@ -10,7 +10,9 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 @Serializable
 enum class BrowserSource(val label: String, val packageName: String) {
@@ -226,13 +228,30 @@ class BrowserRootSync(private val context: Context) {
             done
         """.trimIndent()
         return runCatching {
-            val proc = ProcessBuilder(suPrefix + script).redirectErrorStream(false).start()
-            val lines = proc.inputStream.bufferedReader(Charsets.UTF_8).readLines()
-                .map { it.trim() }
-                .filter { it.startsWith("/") && (it.endsWith("/Bookmarks") || it.endsWith("/History")) }
-                .distinct()
-            proc.waitFor(8, TimeUnit.SECONDS)
-            lines
+            val proc = ProcessBuilder(suPrefix + script)
+                .redirectError(File("/dev/null"))
+                .start()
+            val readerTask = FutureTask {
+                proc.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    reader.lineSequence()
+                        .map { it.trim() }
+                        .filter { it.startsWith("/") && (it.endsWith("/Bookmarks") || it.endsWith("/History")) }
+                        .distinct()
+                        .take(64)
+                        .toList()
+                }
+            }
+            try {
+                thread(isDaemon = true, name = "browser-root-discover") { readerTask.run() }
+                if (!proc.waitFor(8, TimeUnit.SECONDS)) {
+                    proc.destroyForcibly()
+                    return@runCatching emptyList()
+                }
+                readerTask.get(500, TimeUnit.MILLISECONDS)
+            } finally {
+                if (proc.isAlive) proc.destroyForcibly()
+                readerTask.cancel(true)
+            }
         }.getOrDefault(emptyList())
     }
 
@@ -244,20 +263,48 @@ class BrowserRootSync(private val context: Context) {
         val escaped = remotePath.replace("'", "'\\''")
         val cmd = "if [ -s '$escaped' ]; then cat '$escaped'; else exit 2; fi"
         return runCatching {
-            val proc = ProcessBuilder(suPrefix + cmd).redirectErrorStream(false).start()
-            destFile.outputStream().use { out ->
-                proc.inputStream.copyTo(out, bufferSize = 64 * 1024)
+            val proc = ProcessBuilder(suPrefix + cmd)
+                .redirectError(File("/dev/null"))
+                .start()
+            val copyTask = FutureTask {
+                var total = 0L
+                val buf = ByteArray(64 * 1024)
+                destFile.outputStream().use { out ->
+                    proc.inputStream.use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > MAX_REMOTE_FILE_BYTES) {
+                                proc.destroyForcibly()
+                                return@FutureTask false
+                            }
+                            out.write(buf, 0, n)
+                        }
+                    }
+                }
+                total > 0L
             }
-            val finished = proc.waitFor(8, TimeUnit.SECONDS)
-            if (!finished) {
-                proc.destroyForcibly()
-                destFile.delete()
-                return@runCatching false
+            val ok = try {
+                thread(isDaemon = true, name = "browser-root-stream") { copyTask.run() }
+                val finished = proc.waitFor(8, TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                    false
+                } else {
+                    copyTask.get(500, TimeUnit.MILLISECONDS) && proc.exitValue() == 0 && destFile.exists() && destFile.length() > 0L
+                }
+            } finally {
+                if (proc.isAlive) proc.destroyForcibly()
+                copyTask.cancel(true)
             }
-            val ok = proc.exitValue() == 0 && destFile.exists() && destFile.length() > 0L
             if (!ok) destFile.delete()
             ok
         }.getOrDefault(false)
+    }
+
+    private companion object {
+        const val MAX_REMOTE_FILE_BYTES = 32L * 1024L * 1024L
     }
 
     private fun parseBookmarksJson(file: File, source: BrowserSource): List<BrowserEntry> {

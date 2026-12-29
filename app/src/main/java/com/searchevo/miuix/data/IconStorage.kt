@@ -7,13 +7,14 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Manages high-definition custom PNG icons (up to 256x256), HD website favicons
@@ -22,24 +23,59 @@ import java.util.concurrent.ConcurrentHashMap
 object IconStorage {
 
     private const val TARGET_ICON_PX = 256
-    private val bitmapCache = ConcurrentHashMap<String, Bitmap>()
+    private const val MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024
+    private const val MAX_HTML_HEAD_BYTES = 32 * 1024
+    private const val ORPHAN_GRACE_MS = 5 * 60 * 1000L
+
+    private val safeKeyRegex = Regex("[^a-zA-Z0-9_-]")
+    private val linkRegex = Regex("""<link\b[^>]*rel=["'][^"']*(?:apple-touch-icon|icon)[^"']*["'][^>]*>""", RegexOption.IGNORE_CASE)
+    private val hrefRegex = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+
+    private val bitmapCache = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+    }
 
     private fun iconDir(context: Context): File =
         File(context.filesDir, "custom_icons").apply { mkdirs() }
 
+    fun trimMemory(keepRecent: Boolean = false) {
+        if (keepRecent) {
+            bitmapCache.trimToSize(bitmapCache.maxSize() / 3)
+        } else {
+            bitmapCache.evictAll()
+        }
+    }
+
     fun getCachedBitmap(path: String): Bitmap? {
         if (path.isBlank()) return null
-        return bitmapCache[path]
+        return bitmapCache.get(path)?.takeUnless { it.isRecycled }
     }
 
     fun loadBitmap(path: String): Bitmap? {
         if (path.isBlank()) return null
-        bitmapCache[path]?.let { return it }
+        getCachedBitmap(path)?.let { return it }
         val file = File(path)
         if (!file.exists()) return null
         return runCatching {
-            BitmapFactory.decodeFile(path)?.also { bitmapCache[path] = it }
+            BitmapFactory.decodeFile(path)?.also { bitmapCache.put(path, it) }
         }.getOrNull()
+    }
+
+    suspend fun pruneUnusedIcons(context: Context, referencedPaths: Set<String>) = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(context.filesDir, "custom_icons")
+            if (!dir.isDirectory) return@runCatching
+            val cutoff = System.currentTimeMillis() - ORPHAN_GRACE_MS
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile &&
+                    file.lastModified() < cutoff &&
+                    file.absolutePath !in referencedPaths
+                ) {
+                    bitmapCache.remove(file.absolutePath)
+                    file.delete()
+                }
+            }
+        }
     }
 
     suspend fun saveIconFromUri(context: Context, uri: Uri, key: String): String? = withContext(Dispatchers.IO) {
@@ -68,10 +104,6 @@ object IconStorage {
         }.getOrNull()
     }
 
-    /**
-     * Fetches the highest-clarity available website icon (`apple-touch-icon`, HTML HD `<link rel="icon">`,
-     * Google S2 256px, DuckDuckGo, or favicon.ico) and picks the sharpest decoded bitmap.
-     */
     suspend fun fetchFaviconForUrl(context: Context, urlOrTemplate: String, key: String): String? = withContext(Dispatchers.IO) {
         val host = runCatching {
             val clean = urlOrTemplate.trim().replace("{query}", "a").replace("%s", "a")
@@ -80,9 +112,7 @@ object IconStorage {
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@withContext null
 
         val candidateUrls = LinkedHashSet<String>()
-        // 1) Try discovering HD apple-touch-icon / large icon from homepage HTML
         discoverHtmlIconUrls(host).forEach { candidateUrls.add(it) }
-        // 2) Standard high-resolution endpoints
         candidateUrls.add("https://$host/apple-touch-icon.png")
         candidateUrls.add("https://$host/apple-touch-icon-precomposed.png")
         candidateUrls.add("https://www.google.com/s2/favicons?domain=$host&sz=256")
@@ -100,7 +130,6 @@ object IconStorage {
                 bestBmp?.recycle()
                 bestBmp = bmp
                 bestPixels = pixels
-                // Stop early once we have a guaranteed crisp HD icon (>= 128x128)
                 if (bmp.width >= 128 && bmp.height >= 128) break
             } else {
                 bmp.recycle()
@@ -123,12 +152,18 @@ object IconStorage {
             }
             try {
                 if (conn.responseCode !in 200..299) return@runCatching emptyList()
-                val buf = ByteArray(32 * 1024)
-                val read = conn.inputStream.read(buf)
-                if (read <= 0) return@runCatching emptyList()
-                val head = String(buf, 0, read, Charsets.UTF_8)
-                val linkRegex = Regex("""<link\b[^>]*rel=["'][^"']*(?:apple-touch-icon|icon)[^"']*["'][^>]*>""", RegexOption.IGNORE_CASE)
-                val hrefRegex = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                val baos = ByteArrayOutputStream(8 * 1024)
+                val chunk = ByteArray(4 * 1024)
+                conn.inputStream.use { input ->
+                    while (baos.size() < MAX_HTML_HEAD_BYTES) {
+                        val toRead = minOf(chunk.size, MAX_HTML_HEAD_BYTES - baos.size())
+                        val n = input.read(chunk, 0, toRead)
+                        if (n < 0) break
+                        baos.write(chunk, 0, n)
+                    }
+                }
+                if (baos.size() <= 0) return@runCatching emptyList()
+                val head = baos.toString(Charsets.UTF_8.name())
                 val found = ArrayList<String>()
                 for (m in linkRegex.findAll(head)) {
                     val tag = m.value
@@ -163,18 +198,41 @@ object IconStorage {
             }
             try {
                 if (conn.responseCode !in 200..299) return@runCatching null
-                val bytes = conn.inputStream.use { it.readBytes() }
+                val baos = ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                conn.inputStream.use { input ->
+                    var total = 0
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_DOWNLOAD_BYTES) return@runCatching null
+                        baos.write(buf, 0, n)
+                    }
+                }
+                val bytes = baos.toByteArray()
                 if (bytes.size < 64) return@runCatching null
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                decodeBoundedBitmap(bytes)
             } finally {
                 conn.disconnect()
             }
         }.getOrNull()
     }
 
+    private fun decodeBoundedBitmap(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        if (maxDim <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = (maxDim / 512).coerceAtLeast(1)
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
     suspend fun saveIconBytes(context: Context, bytes: ByteArray, key: String): String? = withContext(Dispatchers.IO) {
         runCatching {
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
+            val bmp = decodeBoundedBitmap(bytes) ?: return@withContext null
             val scaled = scaleSquareFit(bmp, TARGET_ICON_PX)
             if (scaled !== bmp) bmp.recycle()
             saveBitmap(context, scaled, key)
@@ -201,12 +259,12 @@ object IconStorage {
     }
 
     private fun saveBitmap(context: Context, bmp: Bitmap, key: String): String {
-        val safeKey = key.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "icon_${System.currentTimeMillis()}" }
+        val safeKey = safeKeyRegex.replace(key, "_").ifBlank { "icon_${System.currentTimeMillis()}" }
         val file = File(iconDir(context), "${safeKey}_${System.currentTimeMillis()}.png")
         FileOutputStream(file).use { out ->
             bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
-        bitmapCache[file.absolutePath] = bmp
+        bitmapCache.put(file.absolutePath, bmp)
         return file.absolutePath
     }
 

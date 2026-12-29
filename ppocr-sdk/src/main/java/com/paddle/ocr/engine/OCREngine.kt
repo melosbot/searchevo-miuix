@@ -64,6 +64,11 @@ class OCREngine(
         return runWithOwnedMat(srcMat)
     }
 
+    fun runRgba(rgbaBytes: ByteArray, width: Int, height: Int): OCREngineResult {
+        val srcMat = BitmapUtils.rgbaBytesToBGRMat(rgbaBytes, width, height)
+        return runWithOwnedMat(srcMat)
+    }
+
     fun run(imageBytes: ByteArray): OCREngineResult {
         val srcMat = BitmapUtils.imdecodeBGR(imageBytes)
         if (srcMat.empty()) {

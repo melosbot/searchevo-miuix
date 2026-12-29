@@ -1,10 +1,15 @@
 package com.searchevo.miuix.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -24,8 +29,10 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,13 +52,10 @@ import androidx.compose.ui.unit.dp
 import com.searchevo.miuix.R
 import com.searchevo.miuix.ui.components.EvoIcons
 import com.searchevo.miuix.ui.components.EvoSymbolIcon
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
-import top.yukonga.miuix.kmp.basic.SnackbarHost
-import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
@@ -67,16 +71,24 @@ import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
 import top.yukonga.miuix.kmp.glass.rememberGlassNavigationRailState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.AiScan
+import top.yukonga.miuix.kmp.icon.symbol.AppSettings
 import top.yukonga.miuix.kmp.icon.symbol.Link
 import top.yukonga.miuix.kmp.icon.symbol.Scan
 import top.yukonga.miuix.kmp.icon.symbol.Search
-import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.icon.symbol.SmallWindow
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.PagerGestureNestedScrollConnection
 import top.yukonga.miuix.kmp.utils.PagerNavigationSpringSpec
 import top.yukonga.miuix.kmp.utils.pagerGestureOverride
+import top.yukonga.miuix.kmp.utils.springAnimateToPage
+
+// Prevent HorizontalPager's ContentInViewNode from scrolling back to a previously focused page
+// after a programmatic tab switch completes.
+@OptIn(ExperimentalFoundationApi::class)
+private val NoOpPagerBringIntoViewSpec = object : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float = 0f
+}
 
 /** The root popup host is outside this boundary. Don't expose the underlying page to keyboard or TalkBack. */
 internal fun Modifier.behindModal(active: Boolean): Modifier = focusProperties {
@@ -99,12 +111,12 @@ private class RailClearance(private val rail: GlassNavigationRailState) : Window
     override fun getBottom(density: Density) = 0
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SearchPageFrame(
     pager: PagerState,
     pageBackdrop: LayerBackdrop?,
     modal: Boolean,
-    notices: SnackbarHostState,
     onScan: () -> Unit,
     onQuickSearch: () -> Unit,
     content: @Composable (Int, PaddingValues, LazyListState, ScrollBehavior) -> Unit,
@@ -112,18 +124,42 @@ internal fun SearchPageFrame(
     val titles = listOf(R.string.title_home, R.string.title_shortcuts, R.string.title_tools, R.string.nav_settings)
     val labels = listOf(R.string.nav_search, R.string.nav_shortcuts, R.string.nav_tools, R.string.nav_settings).map { stringResource(it) }
     val items = remember(labels) {
-        listOf(MiuixIcons.Symbol.Search, MiuixIcons.Symbol.Link, MiuixIcons.Symbol.AiScan, MiuixIcons.Symbol.Settings)
+        listOf(MiuixIcons.Symbol.Search, MiuixIcons.Symbol.Link, MiuixIcons.Symbol.AiScan, MiuixIcons.Symbol.AppSettings)
             .mapIndexed { index, symbol -> GlassNavigationItem(symbol.toImageVector(weight = EvoIcons.Weight), labels[index]) }
     }
     val lists = List(items.size) { rememberLazyListState() }
     val scrolls = List(items.size) { MiuixScrollBehavior() }
-    val selected = pager.currentPage
+
+    // Independent selected index moves the indicator on the tap frame while springAnimateToPage settles.
+    var selected by rememberSaveable { mutableIntStateOf(pager.currentPage) }
+    var programmaticTarget by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(pager.currentPage, pager.isScrollInProgress) {
+        val target = programmaticTarget
+        if (target == null) {
+            selected = pager.currentPage
+        } else if (!pager.isScrollInProgress) {
+            selected = pager.currentPage
+            programmaticTarget = null
+        }
+    }
+
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val select: (Int) -> Unit = { page ->
-        if (!modal && (pager.currentPage != page || pager.isScrollInProgress)) {
+        if (!modal && (selected != page || pager.currentPage != page || pager.isScrollInProgress)) {
             focus.clearFocus()
-            scope.launch(start = CoroutineStart.UNDISPATCHED) { pager.scrollToPage(page) }
+            selected = page
+            programmaticTarget = page
+            scope.launch {
+                try {
+                    pager.springAnimateToPage(page)
+                } finally {
+                    if (programmaticTarget == page) {
+                        programmaticTarget = null
+                        selected = pager.currentPage
+                    }
+                }
+            }
         }
     }
     val fling = PagerDefaults.flingBehavior(state = pager, snapAnimationSpec = PagerNavigationSpringSpec)
@@ -161,7 +197,7 @@ internal fun SearchPageFrame(
             modifier = Modifier.fillMaxSize().recordScene(behindRail),
             containerColor = Color.Transparent,
             contentWindowInsets = safe.only(WindowInsetsSides.Vertical),
-            snackbarHost = { SnackbarHost(state = notices) },
+            popupHost = {},
             topBar = {
                 GlassTopAppBar(
                     title = stringResource(titles[selected]),
@@ -178,13 +214,23 @@ internal fun SearchPageFrame(
                     centerObstructionStart = if (wide && !rail.expanded && rail.collapsedWidth > 0.dp) rail.collapsedStart else Dp.Unspecified,
                     actions = {
                         if (selected == 0) {
-                            GlassIconButton(onClick = onScan, modifier = Modifier.padding(end = 8.dp)) {
-                                EvoSymbolIcon(MiuixIcons.Symbol.Scan, stringResource(R.string.qr_scan_title),
-                                    tint = MiuixTheme.colorScheme.onBackground, size = EvoIcons.SizeGlassTopBar)
-                            }
-                            GlassIconButton(onClick = onQuickSearch) {
-                                EvoSymbolIcon(MiuixIcons.Symbol.SmallWindow, stringResource(R.string.open_quick_search),
-                                    tint = MiuixTheme.colorScheme.onBackground, size = EvoIcons.SizeGlassTopBar)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GlassIconButton(onClick = onScan) {
+                                    EvoSymbolIcon(
+                                        MiuixIcons.Symbol.Scan,
+                                        stringResource(R.string.qr_scan_title),
+                                        tint = MiuixTheme.colorScheme.onSurface,
+                                        size = EvoIcons.SizeGlassTopBar,
+                                    )
+                                }
+                                GlassIconButton(onClick = onQuickSearch) {
+                                    EvoSymbolIcon(
+                                        MiuixIcons.Symbol.SmallWindow,
+                                        stringResource(R.string.open_quick_search),
+                                        tint = MiuixTheme.colorScheme.onSurface,
+                                        size = EvoIcons.SizeGlassTopBar,
+                                    )
+                                }
                             }
                         }
                     },
@@ -208,14 +254,28 @@ internal fun SearchPageFrame(
                     .then(if (bars == null) Modifier.background(surface) else Modifier.layerBackdrop(bars))
                     .then(clearance).consumeWindowInsets(padding),
             ) {
-                HorizontalPager(
-                    state = pager,
-                    modifier = Modifier.fillMaxSize().pagerGestureOverride(pager, fling, enabled = !modal),
-                    flingBehavior = fling,
-                    userScrollEnabled = false,
-                    pageNestedScrollConnection = PagerGestureNestedScrollConnection,
-                    overscrollEffect = null,
-                ) { page -> content(page, padding, lists[page], scrolls[page]) }
+                val outerBringIntoView = LocalBringIntoViewSpec.current
+                CompositionLocalProvider(LocalBringIntoViewSpec provides NoOpPagerBringIntoViewSpec) {
+                    HorizontalPager(
+                        state = pager,
+                        modifier = Modifier.fillMaxSize().pagerGestureOverride(pager, fling, enabled = !modal),
+                        flingBehavior = fling,
+                        userScrollEnabled = false,
+                        pageNestedScrollConnection = PagerGestureNestedScrollConnection,
+                        overscrollEffect = null,
+                    ) { page ->
+                        val pageActive = !modal && page == selected
+                        CompositionLocalProvider(LocalBringIntoViewSpec provides outerBringIntoView) {
+                            Box(
+                                Modifier.fillMaxSize()
+                                    .focusProperties { canFocus = pageActive }
+                                    .then(if (pageActive) Modifier else Modifier.clearAndSetSemantics {}),
+                            ) {
+                                content(page, padding, lists[page], scrolls[page])
+                            }
+                        }
+                    }
+                }
             }
         }
         if (wide) {

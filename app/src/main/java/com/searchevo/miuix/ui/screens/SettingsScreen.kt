@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +73,7 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.SliderDefaults
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
@@ -85,10 +85,12 @@ import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
+
+private val SyncTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
 @Composable
 fun SettingsScreen(
@@ -160,7 +162,7 @@ fun SettingsScreen(
         stringResource(R.string.page_sync_never)
     } else {
         remember(settings.lastBrowserSyncTime) {
-            SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(settings.lastBrowserSyncTime))
+            Instant.ofEpochMilli(settings.lastBrowserSyncTime).atZone(ZoneId.systemDefault()).format(SyncTimeFormatter)
         }
     }
 
@@ -207,6 +209,10 @@ fun SettingsScreen(
     val sidesEnabled = edge.overlayEnabled && (edge.leftEdgeEnabled || edge.rightEdgeEnabled)
     val sideWheelEnabled = pieEnabled && sidesEnabled
     val ocr = settings.ocrConfig
+    val barState = scrollBehavior.state
+    val onOverscroll: (Float) -> Unit = remember(barState) { { barState.overscrollOffset = it } }
+    val rowExpandSpec = remember { fadeIn(GlassMotion.fadeIn()) + expandVertically(folmeSpring(0.90f, 0.28f)) }
+    val rowCollapseSpec = remember { fadeOut(GlassMotion.fadeOut()) + shrinkVertically(folmeSpring(0.92f, 0.24f)) }
     val cardModifier = Modifier
         .fillMaxWidth()
         .padding(horizontal = 12.dp)
@@ -222,7 +228,7 @@ fun SettingsScreen(
                 .widthIn(max = 780.dp)
                 .fillMaxSize()
                 .scrollEndHaptic()
-                .overScrollVertical(onOffsetChanged = { scrollBehavior.state.overscrollOffset = it })
+                .overScrollVertical(onOffsetChanged = onOverscroll)
                 .nestedScroll(scrollBehavior.nestedScrollConnection),
             overscrollEffect = null,
             contentPadding = PaddingValues(
@@ -313,8 +319,11 @@ fun SettingsScreen(
                 }
             }
             if (edge.overlayEnabled) item(key = "edge_gestures", contentType = "card") {
-                SettingsGroupTitle(R.string.page_edge_gestures)
-                Card(modifier = cardModifier) {
+                Column(
+                    Modifier.animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.26f), GlassMotion.fadeOut()),
+                ) {
+                    SettingsGroupTitle(R.string.page_edge_gestures)
+                    Card(modifier = cardModifier) {
                     GlassDropdownPreference(
                         items = triggerModeLabels,
                         selectedIndex = EdgeTriggerMode.entries.indexOf(edge.triggerMode).coerceAtLeast(0),
@@ -396,10 +405,14 @@ fun SettingsScreen(
                         }
                     }
                 }
+                }
             }
             if (edge.overlayEnabled) item(key = "edge_sides", contentType = "card") {
-                SettingsGroupTitle(R.string.page_edge_sides)
-                Card(modifier = cardModifier) {
+                Column(
+                    Modifier.animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.26f), GlassMotion.fadeOut()),
+                ) {
+                    SettingsGroupTitle(R.string.page_edge_sides)
+                    Card(modifier = cardModifier) {
                     SwitchPreference(
                         checked = edge.leftEdgeEnabled,
                         onCheckedChange = { v -> onUpdateEdge { it.copy(leftEdgeEnabled = v) } },
@@ -438,10 +451,14 @@ fun SettingsScreen(
                         title = "震动反馈",
                     )
                 }
+                }
             }
             if (sidesEnabled) item(key = "edge_dimensions", contentType = "card") {
-                SettingsGroupTitle(R.string.page_edge_dimensions)
-                Card(modifier = cardModifier) {
+                Column(
+                    Modifier.animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.26f), GlassMotion.fadeOut()),
+                ) {
+                    SettingsGroupTitle(R.string.page_edge_dimensions)
+                    Card(modifier = cardModifier) {
                     SmoothSliderPreference(
                         value = edge.edgeWidthDp.toFloat(),
                         onValueCommit = { v -> onUpdateEdge { it.copy(edgeWidthDp = v.roundToInt()) } },
@@ -472,21 +489,32 @@ fun SettingsScreen(
                         valueRange = 0f..0.5f,
                     )
                 }
+                }
             }
 
             if (edge.overlayEnabled) item(key = "edge_corners", contentType = "card") {
-                SettingsGroupTitle(R.string.page_edge_corners)
-                Card(modifier = cardModifier) {
-                    SwitchPreference(
-                        checked = edge.cornerGestureEnabled,
-                        onCheckedChange = { v -> onUpdateEdge { it.copy(cornerGestureEnabled = v) } },
-                        title = stringResource(R.string.settings_edge_corners),
-                        summary = stringResource(
-                            if (edge.triggerMode == EdgeTriggerMode.PIE_WHEEL) R.string.settings_edge_corner_wheel_summary
-                            else R.string.settings_edge_corners_summary,
-                        ),
-                    )
-                    if (edge.cornerGestureEnabled) CornerSizePreferences(edge, onUpdateEdge)
+                Column(
+                    Modifier.animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.26f), GlassMotion.fadeOut()),
+                ) {
+                    SettingsGroupTitle(R.string.page_edge_corners)
+                    Card(modifier = cardModifier) {
+                        SwitchPreference(
+                            checked = edge.cornerGestureEnabled,
+                            onCheckedChange = { v -> onUpdateEdge { it.copy(cornerGestureEnabled = v) } },
+                            title = stringResource(R.string.settings_edge_corners),
+                            summary = stringResource(
+                                if (edge.triggerMode == EdgeTriggerMode.PIE_WHEEL) R.string.settings_edge_corner_wheel_summary
+                                else R.string.settings_edge_corners_summary,
+                            ),
+                        )
+                        AnimatedVisibility(
+                            visible = edge.cornerGestureEnabled,
+                            enter = rowExpandSpec,
+                            exit = rowCollapseSpec,
+                        ) {
+                            Column { CornerSizePreferences(edge, onUpdateEdge) }
+                        }
+                    }
                 }
             }
 
@@ -507,75 +535,93 @@ fun SettingsScreen(
                         title = "轮盘显示样式",
                         backdrop = backdrop,
                     )
-                    if (sideWheelEnabled) SmoothSliderPreference(
-                        value = edge.wheelCenterZoneDp.toFloat(),
-                        onValueCommit = { v -> onUpdateEdge { it.copy(wheelCenterZoneDp = v.roundToInt()) } },
-                        title = "中心快搜区半径",
-                        summary = stringResource(R.string.settings_wheel_center_radius_summary),
-                        valueText = { "${it.roundToInt()} dp" },
-                        valueRange = 48f..116f,
-                    )
-                    if (pieEnabled) SmoothSliderPreference(
-                        value = edge.wheelRadiusDp.toFloat(),
-                        onValueCommit = { v -> onUpdateEdge { it.copy(wheelRadiusDp = v.roundToInt()) } },
-                        title = "外圈半径",
-                        summary = stringResource(R.string.settings_wheel_outer_radius_summary),
-                        valueText = { "${it.roundToInt()} dp" },
-                        valueRange = 110f..240f,
-                    )
-                    if (pieEnabled) SmoothSliderPreference(
-                        value = edge.wheelOrbSizeDp.toFloat(),
-                        onValueCommit = { v -> onUpdateEdge { it.copy(wheelOrbSizeDp = v.roundToInt()) } },
-                        title = "图标大小",
-                        valueText = { "${it.roundToInt()} dp" },
-                        valueRange = 42f..68f,
-                    )
-                    if (sideWheelEnabled) SmoothSliderPreference(
-                        value = edge.wheelTriggerSlopDp.toFloat(),
-                        onValueCommit = { v -> onUpdateEdge { it.copy(wheelTriggerSlopDp = v.roundToInt()) } },
-                        title = "触发滑距",
-                        summary = stringResource(R.string.settings_wheel_slop_summary),
-                        valueText = { "${it.roundToInt()} dp" },
-                        valueRange = 4f..24f,
-                    )
+                    AnimatedVisibility(visible = sideWheelEnabled, enter = rowExpandSpec, exit = rowCollapseSpec) {
+                        SmoothSliderPreference(
+                            value = edge.wheelCenterZoneDp.toFloat(),
+                            onValueCommit = { v -> onUpdateEdge { it.copy(wheelCenterZoneDp = v.roundToInt()) } },
+                            title = "中心快搜区半径",
+                            summary = stringResource(R.string.settings_wheel_center_radius_summary),
+                            valueText = { "${it.roundToInt()} dp" },
+                            valueRange = 48f..116f,
+                        )
+                    }
+                    AnimatedVisibility(visible = pieEnabled, enter = rowExpandSpec, exit = rowCollapseSpec) {
+                        Column {
+                            SmoothSliderPreference(
+                                value = edge.wheelRadiusDp.toFloat(),
+                                onValueCommit = { v -> onUpdateEdge { it.copy(wheelRadiusDp = v.roundToInt()) } },
+                                title = "外圈半径",
+                                summary = stringResource(R.string.settings_wheel_outer_radius_summary),
+                                valueText = { "${it.roundToInt()} dp" },
+                                valueRange = 110f..240f,
+                            )
+                            SmoothSliderPreference(
+                                value = edge.wheelOrbSizeDp.toFloat(),
+                                onValueCommit = { v -> onUpdateEdge { it.copy(wheelOrbSizeDp = v.roundToInt()) } },
+                                title = "图标大小",
+                                valueText = { "${it.roundToInt()} dp" },
+                                valueRange = 42f..68f,
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = sideWheelEnabled, enter = rowExpandSpec, exit = rowCollapseSpec) {
+                        SmoothSliderPreference(
+                            value = edge.wheelTriggerSlopDp.toFloat(),
+                            onValueCommit = { v -> onUpdateEdge { it.copy(wheelTriggerSlopDp = v.roundToInt()) } },
+                            title = "触发滑距",
+                            summary = stringResource(R.string.settings_wheel_slop_summary),
+                            valueText = { "${it.roundToInt()} dp" },
+                            valueRange = 4f..24f,
+                        )
+                    }
                 }
             }
             if (pieEnabled) item(key = "pie_icons", contentType = "card") {
-                SettingsGroupTitle(R.string.page_wheel_icons)
-                Card(modifier = cardModifier) {
-                    SwitchPreference(
-                        checked = edge.wheelTransparentOrbs,
-                        onCheckedChange = { v -> onUpdateEdge { it.copy(wheelTransparentOrbs = v) } },
-                        title = "无底悬浮图标",
-                        summary = stringResource(R.string.settings_wheel_transparent_summary),
-                    )
-                    SwitchPreference(
-                        checked = edge.wheelHideCenterHub,
-                        onCheckedChange = { v -> onUpdateEdge { it.copy(wheelHideCenterHub = v) } },
-                        title = "隐藏中心球",
-                        summary = stringResource(R.string.settings_wheel_center_summary),
-                    )
-                    SwitchPreference(
-                        checked = edge.wheelSubmenuEnabled,
-                        onCheckedChange = { v -> onUpdateEdge { it.copy(wheelSubmenuEnabled = v) } },
-                        title = stringResource(R.string.settings_wheel_submenu_title),
-                        summary = stringResource(R.string.settings_wheel_submenu_summary),
-                    )
-                    if (edge.wheelSubmenuEnabled) SmoothSliderPreference(
-                        value = edge.wheelSubmenuHoldMs.toFloat(),
-                        onValueCommit = { v ->
-                            val snapped = ((v / 100f).roundToInt() * 100).coerceIn(EdgeConfig.SUBMENU_HOLD_MS_RANGE)
-                            onUpdateEdge { it.copy(wheelSubmenuHoldMs = snapped) }
-                        },
-                        title = stringResource(R.string.settings_wheel_submenu_hold_title),
-                        summary = stringResource(R.string.settings_wheel_submenu_hold_summary),
-                        valueText = { v ->
-                            val tenths = (v / 100f).roundToInt()
-                            String.format(java.util.Locale.US, "%.1f 秒", tenths / 10f)
-                        },
-                        valueRange = EdgeConfig.SUBMENU_HOLD_MS_RANGE.first.toFloat()..EdgeConfig.SUBMENU_HOLD_MS_RANGE.last.toFloat(),
-                        steps = 8,
-                    )
+                Column(
+                    Modifier.animateItem(GlassMotion.fadeIn(), folmeSpring(0.92f, 0.26f), GlassMotion.fadeOut()),
+                ) {
+                    SettingsGroupTitle(R.string.page_wheel_icons)
+                    Card(modifier = cardModifier) {
+                        SwitchPreference(
+                            checked = edge.wheelTransparentOrbs,
+                            onCheckedChange = { v -> onUpdateEdge { it.copy(wheelTransparentOrbs = v) } },
+                            title = "无底悬浮图标",
+                            summary = stringResource(R.string.settings_wheel_transparent_summary),
+                        )
+                        SwitchPreference(
+                            checked = edge.wheelHideCenterHub,
+                            onCheckedChange = { v -> onUpdateEdge { it.copy(wheelHideCenterHub = v) } },
+                            title = "隐藏中心球",
+                            summary = stringResource(R.string.settings_wheel_center_summary),
+                        )
+                        SwitchPreference(
+                            checked = edge.wheelSubmenuEnabled,
+                            onCheckedChange = { v -> onUpdateEdge { it.copy(wheelSubmenuEnabled = v) } },
+                            title = stringResource(R.string.settings_wheel_submenu_title),
+                            summary = stringResource(R.string.settings_wheel_submenu_summary),
+                        )
+                        AnimatedVisibility(
+                            visible = edge.wheelSubmenuEnabled,
+                            enter = rowExpandSpec,
+                            exit = rowCollapseSpec,
+                        ) {
+                            SmoothSliderPreference(
+                                value = edge.wheelSubmenuHoldMs.toFloat(),
+                                onValueCommit = { v ->
+                                    val snapped = ((v / 100f).roundToInt() * 100).coerceIn(EdgeConfig.SUBMENU_HOLD_MS_RANGE)
+                                    onUpdateEdge { it.copy(wheelSubmenuHoldMs = snapped) }
+                                },
+                                title = stringResource(R.string.settings_wheel_submenu_hold_title),
+                                summary = stringResource(R.string.settings_wheel_submenu_hold_summary),
+                                valueText = { v ->
+                                    val tenths = (v / 100f).roundToInt()
+                                    String.format(java.util.Locale.US, "%.1f 秒", tenths / 10f)
+                                },
+                                valueRange = EdgeConfig.SUBMENU_HOLD_MS_RANGE.first.toFloat()..EdgeConfig.SUBMENU_HOLD_MS_RANGE.last.toFloat(),
+                                steps = 8,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -712,20 +758,27 @@ fun SettingsScreen(
                         modifier = Modifier.padding(vertical = 4.dp),
                     ) { sec, _, dragHandle ->
                         val rowMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-                        if (isReorderingSections) {
-                            BasicComponent(
-                                title = sec.title,
-                                insideMargin = rowMargin,
-                                endActions = { dragHandle() },
-                            )
-                        } else {
-                            SwitchPreference(
-                                title = sec.title,
-                                insideMargin = rowMargin,
-                                checked = sec !in settings.disabledSections,
-                                onCheckedChange = { enabled -> onToggleSection(sec, enabled) },
-                            )
-                        }
+                        val enabled = sec !in settings.disabledSections
+                        BasicComponent(
+                            title = sec.title,
+                            insideMargin = rowMargin,
+                            onClick = if (!isReorderingSections) {
+                                { onToggleSection(sec, !enabled) }
+                            } else null,
+                            endActions = {
+                                AnimatedVisibility(
+                                    visible = !isReorderingSections,
+                                    enter = fadeIn(GlassMotion.fadeIn()),
+                                    exit = fadeOut(GlassMotion.fadeOut()),
+                                ) {
+                                    Switch(
+                                        checked = enabled,
+                                        onCheckedChange = { onToggleSection(sec, it) },
+                                    )
+                                }
+                                dragHandle()
+                            },
+                        )
                     }
                 }
             }
@@ -747,7 +800,7 @@ fun SettingsScreen(
                     )
                     GlassDropdownPreference(
                         items = ocrEngineLabels,
-                        selectedIndex = availableOcrEngines.indexOf(ocr.engine),
+                        selectedIndex = availableOcrEngines.indexOf(ocr.engine).coerceAtLeast(0),
                         onSelectedIndexChange = { idx ->
                             availableOcrEngines.getOrNull(idx)?.let { eng ->
                                 onUpdateOcr { it.copy(engine = eng) }
@@ -756,7 +809,7 @@ fun SettingsScreen(
                         title = "屏幕识字引擎",
                         backdrop = backdrop,
                     )
-                    if (!isCopyEvo) {
+                    AnimatedVisibility(visible = !isCopyEvo, enter = expandOcrSettings, exit = collapseOcrSettings) {
                         val captureModes = remember(isPaddle) {
                             if (isPaddle) {
                                 listOf(OcrCaptureMode.ACCESSIBILITY, OcrCaptureMode.MEDIA_PROJECTION, OcrCaptureMode.ROOT)
@@ -829,7 +882,7 @@ fun SettingsScreen(
                                 summary = ocrModelSummary,
                                 onClick = onImportOcrModelZip,
                             )
-                            if (hasImportedModelFiles) {
+                            AnimatedVisibility(visible = hasImportedModelFiles, enter = rowExpandSpec, exit = rowCollapseSpec) {
                                 ArrowPreference(
                                     title = "清除外置模型",
                                     onClick = onClearImportedOcrModels,
@@ -998,24 +1051,14 @@ private fun SmoothSliderPreference(
         SliderDefaults.SliderHapticEffect.Edge
     },
 ) {
-    var draft by remember { mutableFloatStateOf(value) }
-    var isDragging by remember { mutableStateOf(false) }
+    var draft by remember(value) { mutableFloatStateOf(value) }
     val latestOnCommit by rememberUpdatedState(onValueCommit)
-
-    LaunchedEffect(value) {
-        if (!isDragging) draft = value
-    }
 
     SliderPreference(
         value = draft,
-        onValueChange = { next ->
-            isDragging = true
-            draft = next
-        },
+        onValueChange = { draft = it },
         onValueChangeFinished = {
-            val changed = isDragging && draft != value
-            isDragging = false
-            if (changed) latestOnCommit(draft)
+            if (draft != value) latestOnCommit(draft)
         },
         title = title,
         summary = summary,

@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,7 +29,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -36,7 +39,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -53,7 +55,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -71,11 +72,15 @@ import com.searchevo.miuix.data.UserSettings
 import com.searchevo.miuix.data.sortedEnabledEngines
 import com.searchevo.miuix.service.EvoAccessibilityService
 import com.searchevo.miuix.ui.components.EngineItemChip
+import com.searchevo.miuix.ui.components.EvoGlassBackButton
 import com.searchevo.miuix.ui.components.EvoIcons
 import com.searchevo.miuix.ui.components.EvoSymbolIcon
+import com.searchevo.miuix.ui.components.FloatingResultPanel
 import com.searchevo.miuix.ui.components.JiebaTokenFlow
+import com.searchevo.miuix.ui.components.SegmentModeToggle
 import com.searchevo.miuix.ui.theme.SearchEvoTheme
 import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -91,11 +96,9 @@ import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.Copy
 import top.yukonga.miuix.kmp.icon.symbol.Paste
 import top.yukonga.miuix.kmp.icon.symbol.SelectAll
@@ -117,8 +120,9 @@ class ScreenContentActivity : ComponentActivity() {
             ?: SearchEvoApp.instance.searchRepository.readClipboardText()
 
         setContent {
-            val settings by SearchEvoApp.instance.settingsStore.settingsFlow.collectAsStateWithLifecycle(
-                initialValue = UserSettings()
+            val store = SearchEvoApp.instance.settingsStore
+            val settings by store.settingsFlow.collectAsStateWithLifecycle(
+                initialValue = store.currentSnapshot() ?: UserSettings()
             )
             SearchEvoTheme(themeMode = settings.themeMode) {
                 ScreenContentWorkbench(
@@ -206,11 +210,13 @@ private fun ScreenContentWorkbench(
         tokens = SearchEvoApp.instance.jiebaSegmenter.segment(inputText, singleCharMode)
     }
 
-    val selectedText = remember(tokens, selectedIndices.toList(), inputText) {
-        if (selectedIndices.isEmpty()) {
-            inputText.trim()
-        } else {
-            selectedIndices.sorted().mapNotNull { tokens.getOrNull(it) }.joinToString("")
+    val selectedText by remember(tokens, inputText) {
+        derivedStateOf {
+            if (selectedIndices.isEmpty()) {
+                inputText.trim()
+            } else {
+                selectedIndices.sorted().mapNotNull { tokens.getOrNull(it) }.joinToString("")
+            }
         }
     }
 
@@ -224,7 +230,10 @@ private fun ScreenContentWorkbench(
     }
     val actions: @Composable () -> Unit =
         {
-            WorkbenchBottomBar(if (pinActions) backdrop else null) {
+            WorkbenchBottomBar(
+                backdrop = if (pinActions) backdrop else null,
+                applyBottomInsets = pinActions,
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -328,19 +337,11 @@ private fun ScreenContentWorkbench(
                 title = "屏幕取词与分词",
                 isContentScrolled = listState.canScrollBackward,
                 expandable = false,
-                modifier = if (backdrop == null) Modifier.background(surface) else Modifier,
                 progressiveBlur = backdrop != null,
                 backdrop = backdrop,
                 scrollBehavior = scrollBehavior,
                 navigationIcon = {
-                    GlassIconButton(onClick = onBack) {
-                        EvoSymbolIcon(
-                            symbol = MiuixIcons.Symbol.Back,
-                            contentDescription = "返回",
-                            tint = MiuixTheme.colorScheme.onBackground,
-                            size = EvoIcons.SizeGlassTopBar,
-                        )
-                    }
+                    EvoGlassBackButton(onBack = onBack)
                 },
                 actions = {
                     GlassIconButton(
@@ -352,7 +353,7 @@ private fun ScreenContentWorkbench(
                         EvoSymbolIcon(
                             symbol = MiuixIcons.Symbol.Paste,
                             contentDescription = "粘贴剪贴板",
-                            tint = MiuixTheme.colorScheme.onBackground,
+                            tint = MiuixTheme.colorScheme.onSurface,
                             size = EvoIcons.SizeGlassTopBar,
                         )
                     }
@@ -362,6 +363,8 @@ private fun ScreenContentWorkbench(
         bottomBar = { if (pinActions) actions() },
     ) { padding ->
         val direction = LocalLayoutDirection.current
+        val barState = scrollBehavior.state
+        val onOverscroll: (Float) -> Unit = remember(barState) { { barState.overscrollOffset = it } }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -383,7 +386,7 @@ private fun ScreenContentWorkbench(
                     .widthIn(max = 760.dp)
                     .fillMaxSize()
                     .scrollEndHaptic()
-                    .overScrollVertical(onOffsetChanged = { scrollBehavior.state.overscrollOffset = it })
+                    .overScrollVertical(onOffsetChanged = onOverscroll)
                     .nestedScroll(scrollBehavior.nestedScrollConnection),
                 overscrollEffect = null,
                 contentPadding = PaddingValues(
@@ -392,7 +395,7 @@ private fun ScreenContentWorkbench(
                 ),
             ) {
                 if (initialParagraphs.isEmpty() && !accRunning) {
-                    item {
+                    item(key = "acc_hint", contentType = "card") {
                         Card(modifier = cardModifier) {
                             Row(
                                 modifier = Modifier
@@ -426,10 +429,10 @@ private fun ScreenContentWorkbench(
                 }
 
                 if (initialParagraphs.isNotEmpty()) {
-                    item {
+                    item(key = "title_extracted", contentType = "title") {
                         SmallTitle(text = "屏幕提取文本 (${initialParagraphs.size})")
                     }
-                    item {
+                    item(key = "card_extracted", contentType = "card") {
                         Card(modifier = cardModifier) {
                             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 initialParagraphs.take(12).forEach { para ->
@@ -469,9 +472,12 @@ private fun ScreenContentWorkbench(
                     }
                 }
 
-                item { SmallTitle(text = "文本输入与分词模式") }
+                item(key = "title_input", contentType = "title") { SmallTitle(text = "文本输入与分词模式") }
 
-                item {
+                item(key = "card_input", contentType = "card") {
+                    val smartLabel = stringResource(R.string.window_smart_segment)
+                    val charLabel = stringResource(R.string.window_split_characters)
+                    val modeTabs = remember(smartLabel, charLabel) { listOf(smartLabel, charLabel) }
                     Card(modifier = cardModifier) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             TextField(
@@ -481,47 +487,27 @@ private fun ScreenContentWorkbench(
                                 lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth().selectableGroup(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                TextButton(
-                                    text = stringResource(R.string.window_smart_segment),
-                                    onClick = {
-                                        if (singleCharMode) {
-                                            singleCharMode = false
-                                            onToggleSingleChar(false)
-                                        }
-                                    },
-                                    colors = if (!singleCharMode) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
-                                    textStyle = if (!singleCharMode) MiuixTheme.textStyles.headline2 else MiuixTheme.textStyles.body1,
-                                    insideMargin = PaddingValues(8.dp),
-                                    minHeight = 48.dp,
-                                    modifier = Modifier.weight(1f).semantics { selected = !singleCharMode },
-                                )
-                                TextButton(
-                                    text = stringResource(R.string.window_split_characters),
-                                    onClick = {
-                                        if (!singleCharMode) {
-                                            singleCharMode = true
-                                            onToggleSingleChar(true)
-                                        }
-                                    },
-                                    colors = if (singleCharMode) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
-                                    textStyle = if (singleCharMode) MiuixTheme.textStyles.headline2 else MiuixTheme.textStyles.body1,
-                                    insideMargin = PaddingValues(8.dp),
-                                    minHeight = 48.dp,
-                                    modifier = Modifier.weight(1f).semantics { selected = singleCharMode },
-                                )
-                            }
+                            SegmentModeToggle(
+                                tabs = modeTabs,
+                                selectedIndex = if (singleCharMode) 1 else 0,
+                                onSelect = { index ->
+                                    val next = index == 1
+                                    if (singleCharMode != next) {
+                                        singleCharMode = next
+                                        onToggleSingleChar(next)
+                                    }
+                                },
+                            )
                         }
                     }
                 }
 
-                item { SmallTitle(text = "点选词块拼接 (${tokens.size} 词)") }
+                item(key = "title_tokens", contentType = "title") { SmallTitle(text = "点选词块拼接 (${tokens.size} 词)") }
 
-                item {
-                    Card(modifier = cardModifier) {
+                item(key = "card_tokens", contentType = "tokens") {
+                    Card(
+                        modifier = cardModifier.animateContentSize(folmeSpring(damping = 0.92f, response = 0.26f)),
+                    ) {
                         if (tokens.isEmpty()) {
                             Box(
                                 modifier = Modifier
@@ -552,31 +538,45 @@ private fun ScreenContentWorkbench(
                         }
                     }
                 }
-                if (!pinActions) item { actions() }
+                if (!pinActions) item(key = "inline_actions", contentType = "actions") { actions() }
             }
         }
     }
 }
 
 @Composable
-private fun WorkbenchBottomBar(backdrop: Backdrop?, content: @Composable ColumnScope.() -> Unit) {
-    val surface = MiuixTheme.colorScheme.surface
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
-        // Both bars sample only the workbench. Keep the controls out of the blur layer.
-        Box(
-            if (backdrop == null) Modifier.matchParentSize().background(surface)
-            else Modifier.matchParentSize()
-                .textureBlur(backdrop, RectangleShape, blurRadius = 25f)
-                .background(surface.copy(alpha = 0.8f)),
-        )
-        Column(
-            modifier = Modifier
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
-                .widthIn(max = 760.dp)
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            content = content,
-        )
+private fun WorkbenchBottomBar(
+    backdrop: Backdrop?,
+    applyBottomInsets: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (applyBottomInsets) {
+                    Modifier.windowInsetsPadding(
+                        WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        FloatingResultPanel(
+            backdrop = backdrop,
+            modifier = Modifier.widthIn(max = 760.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                content = content,
+            )
+        }
     }
 }

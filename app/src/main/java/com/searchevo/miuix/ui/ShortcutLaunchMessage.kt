@@ -1,6 +1,33 @@
 package com.searchevo.miuix.ui
 
 import com.searchevo.miuix.data.ShortcutLaunchFailure
+import com.searchevo.miuix.data.ShortcutLaunchResult
+
+internal data class ShortcutLaunchFeedback(
+    val message: String,
+    val isLong: Boolean = false,
+    val isCustomToast: Boolean = false,
+)
+
+internal fun ShortcutLaunchResult.resolveFeedback(
+    label: String,
+    isShell: Boolean,
+): ShortcutLaunchFeedback? {
+    val custom = toastMessage
+    if (custom != null) {
+        return custom.takeIf { it.isNotEmpty() }?.let {
+            ShortcutLaunchFeedback(message = it, isLong = toastLong, isCustomToast = true)
+        }
+    }
+    return when (this) {
+        is ShortcutLaunchResult.Launched -> when {
+            isShell -> ShortcutLaunchFeedback("已执行「$label」")
+            unfrozenPackage != null -> ShortcutLaunchFeedback("已解冻并启动「$label」")
+            else -> null
+        }
+        is ShortcutLaunchResult.Failed -> ShortcutLaunchFeedback(shortcutLaunchFailureMessage(reason))
+    }
+}
 
 internal fun shortcutLaunchFailureMessage(reason: ShortcutLaunchFailure): String = when (reason) {
     ShortcutLaunchFailure.INVALID_URI -> "捷径 URI 格式无效"

@@ -173,21 +173,7 @@ object OnlineOcrEngines {
 
         val maxW = bitmap.width
         val maxH = bitmap.height
-        val wordsResult = json.optJSONArray("words_result") ?: JSONArray()
-        val blocks = ArrayList<OcrTextBlock>(wordsResult.length())
-        for (i in 0 until wordsResult.length()) {
-            val item = wordsResult.optJSONObject(i) ?: continue
-            val text = item.optString("words").trim()
-            if (text.isEmpty()) continue
-            val loc = item.optJSONObject("location") ?: continue
-            val l = (loc.optDouble("left", 0.0) * payload.scaleX).roundToInt().coerceIn(0, maxW)
-            val t = (loc.optDouble("top", 0.0) * payload.scaleY).roundToInt().coerceIn(0, maxH)
-            val w = (loc.optDouble("width", 0.0) * payload.scaleX).roundToInt().coerceAtLeast(1)
-            val h = (loc.optDouble("height", 0.0) * payload.scaleY).roundToInt().coerceAtLeast(1)
-            val r = (l + w).coerceIn(l + 1, maxW)
-            val b = (t + h).coerceIn(t + 1, maxH)
-            blocks.add(OcrTextBlock(Rect(l, t, r, b), text, 1.0f))
-        }
+        val blocks = parseBaiduWordsResult(json, payload.scaleX, payload.scaleY, maxW, maxH)
 
         val elapsed = System.currentTimeMillis() - start
         OcrRecognitionOutput(
@@ -292,11 +278,10 @@ object OnlineOcrEngines {
                 }
             }
         }
-        val tokenUrl = "https://aip.baidubce.com/oauth/2.0/token" +
-            "?grant_type=client_credentials" +
+        val tokenBody = "grant_type=client_credentials" +
             "&client_id=${URLEncoder.encode(apiKey, "UTF-8")}" +
             "&client_secret=${URLEncoder.encode(secretKey, "UTF-8")}"
-        val raw = postForm(tokenUrl, "")
+        val raw = postForm("https://aip.baidubce.com/oauth/2.0/token", tokenBody)
         val json = JSONObject(raw)
         val token = json.optString("access_token")
         if (token.isBlank()) {
@@ -365,6 +350,32 @@ object OnlineOcrEngines {
         }
         val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
         return EncodedImagePayload(base64Jpeg = b64, scaleX = scaleX, scaleY = scaleY)
+    }
+
+    internal fun parseBaiduWordsResult(
+        json: JSONObject,
+        scaleX: Float,
+        scaleY: Float,
+        maxW: Int,
+        maxH: Int,
+    ): List<OcrTextBlock> {
+        if (maxW <= 0 || maxH <= 0) return emptyList()
+        val wordsResult = json.optJSONArray("words_result") ?: return emptyList()
+        val blocks = ArrayList<OcrTextBlock>(wordsResult.length())
+        for (i in 0 until wordsResult.length()) {
+            val item = wordsResult.optJSONObject(i) ?: continue
+            val text = item.optString("words").trim()
+            if (text.isEmpty()) continue
+            val loc = item.optJSONObject("location") ?: continue
+            val l = (loc.optDouble("left", 0.0) * scaleX).roundToInt().coerceIn(0, maxW - 1)
+            val t = (loc.optDouble("top", 0.0) * scaleY).roundToInt().coerceIn(0, maxH - 1)
+            val w = (loc.optDouble("width", 0.0) * scaleX).roundToInt().coerceAtLeast(1)
+            val h = (loc.optDouble("height", 0.0) * scaleY).roundToInt().coerceAtLeast(1)
+            val r = (l + w).coerceIn(l + 1, maxW)
+            val b = (t + h).coerceIn(t + 1, maxH)
+            blocks.add(OcrTextBlock(Rect(l, t, r, b), text, 1.0f))
+        }
+        return blocks
     }
 
     private fun md5Hex(input: String): String {

@@ -70,12 +70,6 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
-        <service
-            android:name=".ocr.CopyEvoOcrProcessService"
-            android:enabled="true"
-            android:exported="false"
-            android:process=":ocr" />
-
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="com.jwg.copyevo.fileprovider"

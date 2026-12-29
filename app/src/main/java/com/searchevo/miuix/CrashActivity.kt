@@ -51,7 +51,7 @@ class CrashActivity : Activity() {
         }
 
         val subtitle = TextView(this).apply {
-            text = "点击下方按钮复制完整堆栈发给我，即可精准定位并秒修："
+            text = "点击下方按钮复制崩溃堆栈，提交反馈前请检查并移除敏感信息："
             textSize = 13f
             setTextColor(Color.parseColor("#B0B0B0"))
             setPadding(0, (6 * dp).toInt(), 0, (12 * dp).toInt())
@@ -96,12 +96,14 @@ class CrashActivity : Activity() {
         const val EXTRA_TRACE = "extra_trace"
 
         fun launch(context: Context, throwable: Throwable) {
-            val trace = android.util.Log.getStackTraceString(throwable)
+            val trace = android.util.Log.getStackTraceString(throwable).take(MAX_TRACE_CHARS)
             val intent = Intent(context, CrashActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                 putExtra(EXTRA_TRACE, trace)
             }
             runCatching { context.startActivity(intent) }
         }
+
+        private const val MAX_TRACE_CHARS = 32_768
     }
 }
