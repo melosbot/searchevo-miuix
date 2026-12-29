@@ -1,5 +1,6 @@
 package com.searchevo.miuix.ui
 
+import com.searchevo.miuix.data.CopyDirectEngine
 import com.searchevo.miuix.data.EngineTags
 import com.searchevo.miuix.data.InstalledApp
 import com.searchevo.miuix.data.SearchEngine
@@ -14,6 +15,10 @@ internal fun String.isDirectSearchUrl(allowBareDomain: Boolean = true): Boolean 
     }
     return allowBareDomain && bareDomain.matches(this)
 }
+
+/** Only the clipboard action extracts embedded links. Submitting a query still uses the full input. */
+internal fun String.firstClipboardUrl(): String? = CopyDirectEngine.extractUrls(this)
+    .firstOrNull { it.isDirectSearchUrl(allowBareDomain = false) }
 
 /** The keyboard and the quick-search submit button must resolve the same target. */
 internal fun SearchUiState.submitSearch(

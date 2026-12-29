@@ -8,27 +8,22 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,15 +34,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.searchevo.miuix.BuildConfig
 import com.searchevo.miuix.R
@@ -60,19 +56,15 @@ import com.searchevo.miuix.data.OcrConfig
 import com.searchevo.miuix.data.OcrEngineOption
 import com.searchevo.miuix.data.OcrModeOption
 import com.searchevo.miuix.data.OcrModelProfileOption
-import com.searchevo.miuix.data.OverlayBackgroundBlurMode
-import com.searchevo.miuix.data.OverlayBlurPreset
-import com.searchevo.miuix.data.OverlayStrokeStyle
 import com.searchevo.miuix.data.SearchSectionType
 import com.searchevo.miuix.data.SuggestionSourceOption
 import com.searchevo.miuix.data.ThemeModeOption
 import com.searchevo.miuix.data.UserSettings
+import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.ocr.CopyEvoOcrEngine
 import com.searchevo.miuix.ocr.OnlineOcrEngines
 import com.searchevo.miuix.service.EdgeOverlayService
 import com.searchevo.miuix.service.EvoAccessibilityService
-import com.searchevo.miuix.ui.components.EvoIcons
-import com.searchevo.miuix.ui.components.EvoSymbolIcon
 import com.searchevo.miuix.ui.components.ReorderModeTogglePill
 import com.searchevo.miuix.ui.components.SmoothReorderColumn
 import top.yukonga.miuix.kmp.anim.folmeSpring
@@ -81,23 +73,14 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.SliderDefaults
 import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.glass.GlassMotion
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.Link
-import top.yukonga.miuix.kmp.icon.symbol.Scan
-import top.yukonga.miuix.kmp.icon.symbol.SmallWindow
-import top.yukonga.miuix.kmp.icon.symbol.ToggleControlShortcut
-import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SliderPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
-import top.yukonga.miuix.kmp.squircle.squircleBackground
-import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
@@ -106,12 +89,6 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/**
- * Clean, calm HyperOS / MIUIX 0.9.5-rc05 Settings Screen:
- * - Strict 12.dp Card gutter + 16.dp inner content = 28.dp visual rail matching SmallTitle & TopAppBar.
- * - Logical grouping: Appearance -> Quick Search Glass -> Pie Wheel -> Edge Trigger -> Search & Drag Order -> Integrations & Backup -> OCR -> System.
- * - 120fps continuous Drag-to-Reorder (`SmoothReorderColumn`) for Search Sections.
- */
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
@@ -125,12 +102,9 @@ fun SettingsScreen(
     topPadding: Dp,
     bottomPadding: Dp,
     scrollBehavior: ScrollBehavior,
+    listState: LazyListState,
     onSelectTheme: (ThemeModeOption) -> Unit,
     onToggleGlassBlur: (Boolean) -> Unit,
-    onSelectOverlayBgBlurMode: (OverlayBackgroundBlurMode) -> Unit,
-    onChangeOverlayBlurRadius: (Int) -> Unit,
-    onSelectOverlayBlurPreset: (OverlayBlurPreset) -> Unit,
-    onSelectOverlayStrokeStyle: (OverlayStrokeStyle) -> Unit,
     onTogglePreferXiaomiScanner: (Boolean) -> Unit,
     onToggleRootBrowserSync: (Boolean) -> Unit,
     onScanLauncherShortcuts: () -> Unit = {},
@@ -166,8 +140,14 @@ fun SettingsScreen(
     val context = LocalContext.current
     val accRunning by EvoAccessibilityService.isRunning.collectAsStateWithLifecycle()
     val overlayRunning by EdgeOverlayService.isRunning.collectAsStateWithLifecycle()
-    val canDrawOverlay = Settings.canDrawOverlays(context)
-    val shaderSupported = remember { isRuntimeShaderSupported() }
+    var canDrawOverlay by remember(context) { mutableStateOf(Settings.canDrawOverlays(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        canDrawOverlay = Settings.canDrawOverlays(context)
+    }
+    val shaderSupported = isRuntimeShaderSupported()
+    // Android 12 supports window blur for the native wheel, but not Miuix's glass shader.
+    val glassSupported = shaderSupported || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val glassEnabled = glassSupported && settings.enableGlassBlur
 
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
         if (Settings.canDrawOverlays(context) && !EvoAccessibilityService.isRunning.value) {
@@ -175,15 +155,15 @@ fun SettingsScreen(
         }
     }
 
-    val lastSyncLabel = remember(settings.lastBrowserSyncTime) {
-        if (settings.lastBrowserSyncTime <= 0L) "尚未同步"
-        else SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(settings.lastBrowserSyncTime))
+    val lastSyncLabel = if (settings.lastBrowserSyncTime <= 0L) {
+        stringResource(R.string.page_sync_never)
+    } else {
+        remember(settings.lastBrowserSyncTime) {
+            SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(settings.lastBrowserSyncTime))
+        }
     }
 
     val themeLabels = remember { listOf("跟随系统", "浅色", "深色", "动态取色") }
-    val overlayBgBlurLabels = remember { OverlayBackgroundBlurMode.entries.map { it.label } }
-    val overlayPresetLabels = remember { OverlayBlurPreset.entries.map { it.label } }
-    val overlayStrokeLabels = remember { OverlayStrokeStyle.entries.map { it.label } }
     val suggestionLabels = remember { SuggestionSourceOption.entries.map { it.label } }
     val displayModeLabels = remember { ItemDisplayMode.entries.map { it.label } }
     val triggerModeLabels = remember { EdgeTriggerMode.entries.map { it.label } }
@@ -222,6 +202,9 @@ fun SettingsScreen(
     var isReorderingSections by remember { mutableStateOf(false) }
 
     val edge = settings.edgeConfig
+    val pieEnabled = edge.overlayEnabled && edge.triggerMode == EdgeTriggerMode.PIE_WHEEL
+    val sidesEnabled = edge.overlayEnabled && (edge.leftEdgeEnabled || edge.rightEdgeEnabled)
+    val sideWheelEnabled = pieEnabled && sidesEnabled
     val ocr = settings.ocrConfig
     val cardModifier = Modifier
         .fillMaxWidth()
@@ -233,67 +216,21 @@ fun SettingsScreen(
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = 780.dp)
+                .fillMaxSize()
                 .scrollEndHaptic()
                 .overScrollVertical(onOffsetChanged = { scrollBehavior.state.overscrollOffset = it })
                 .nestedScroll(scrollBehavior.nestedScrollConnection),
+            overscrollEffect = null,
             contentPadding = PaddingValues(
-                top = topPadding + 4.dp,
+                top = topPadding,
                 bottom = bottomPadding + 16.dp,
             ),
         ) {
-            // === STATUS OVERVIEW ===
-            item(key = "status_dashboard", contentType = "dashboard") {
-                Card(modifier = cardModifier) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StatusChip(
-                            symbol = MiuixIcons.Symbol.ToggleControlShortcut,
-                            label = "无障碍",
-                            value = if (accRunning) "运行中" else "未开启",
-                            active = accRunning,
-                            onClick = { EvoAccessibilityService.openAccessibilitySettings(context) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatusChip(
-                            symbol = MiuixIcons.Symbol.SmallWindow,
-                            label = "悬浮边栏",
-                            value = if (edge.overlayEnabled) "已启用" else "已关闭",
-                            active = edge.overlayEnabled,
-                            onClick = { onUpdateEdge { it.copy(overlayEnabled = !it.overlayEnabled) } },
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatusChip(
-                            symbol = MiuixIcons.Symbol.Scan,
-                            label = "小米扫码",
-                            value = if (isXiaomiScannerInstalled && settings.preferXiaomiScanner) "已接入" else "内置",
-                            active = isXiaomiScannerInstalled && settings.preferXiaomiScanner,
-                            onClick = { onTogglePreferXiaomiScanner(!settings.preferXiaomiScanner) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        StatusChip(
-                            symbol = MiuixIcons.Symbol.Link,
-                            label = "网页索引",
-                            value = if (totalBrowserCount > 0) "${totalBrowserCount}条" else "未同步",
-                            active = totalBrowserCount > 0,
-                            onClick = onSyncBrowserNow,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-
-            // === 1. UNIFIED APPEARANCE & LIQUID GLASS (MAIN + QUICK SEARCH + PIE WHEEL) ===
-            item(key = "appearance_title", contentType = "section_header") {
-                SmallTitle(text = stringResource(R.string.settings_quick_search_appearance))
-            }
             item(key = "appearance_card", contentType = "card") {
+                SettingsGroupTitle(R.string.page_appearance)
                 Card(modifier = cardModifier) {
                     GlassDropdownPreference(
                         items = themeLabels,
@@ -301,80 +238,35 @@ fun SettingsScreen(
                         onSelectedIndexChange = { idx ->
                             ThemeModeOption.entries.getOrNull(idx)?.let(onSelectTheme)
                         },
-                        title = "配色主题",
+                        title = stringResource(R.string.page_theme),
                         backdrop = backdrop,
                     )
                     SwitchPreference(
-                        checked = settings.enableGlassBlur,
+                        checked = glassEnabled,
+                        enabled = glassSupported,
                         onCheckedChange = onToggleGlassBlur,
-                        title = "液态玻璃效果",
+                        title = stringResource(R.string.page_glass),
                         summary = stringResource(
-                            if (shaderSupported) R.string.settings_glass_summary else R.string.settings_glass_fallback_summary,
-                        ),
-                    )
-                    GlassDropdownPreference(
-                        items = overlayPresetLabels,
-                        selectedIndex = OverlayBlurPreset.entries.indexOf(settings.overlayBlurPreset).coerceAtLeast(0),
-                        onSelectedIndexChange = { idx ->
-                            OverlayBlurPreset.entries.getOrNull(idx)?.let(onSelectOverlayBlurPreset)
-                        },
-                        title = "统一玻璃材质",
-                        summary = stringResource(R.string.settings_quick_search_material_summary),
-                        backdrop = backdrop,
-                        enabled = settings.enableGlassBlur,
-                    )
-                    GlassDropdownPreference(
-                        items = overlayStrokeLabels,
-                        selectedIndex = OverlayStrokeStyle.entries.indexOf(settings.overlayStrokeStyle).coerceAtLeast(0),
-                        onSelectedIndexChange = { idx ->
-                            OverlayStrokeStyle.entries.getOrNull(idx)?.let(onSelectOverlayStrokeStyle)
-                        },
-                        title = "高光描边",
-                        summary = stringResource(R.string.settings_quick_search_stroke_summary),
-                        backdrop = backdrop,
-                        enabled = settings.enableGlassBlur,
-                    )
-                    GlassDropdownPreference(
-                        items = overlayBgBlurLabels,
-                        selectedIndex = OverlayBackgroundBlurMode.entries.indexOf(settings.overlayBgBlurMode).coerceAtLeast(0),
-                        onSelectedIndexChange = { idx ->
-                            OverlayBackgroundBlurMode.entries.getOrNull(idx)?.let(onSelectOverlayBgBlurMode)
-                        },
-                        title = "浮层背景模糊",
-                        summary = stringResource(
-                            when (settings.overlayBgBlurMode) {
-                                OverlayBackgroundBlurMode.FULL_SCREEN -> R.string.settings_quick_search_blur_full_summary
-                                OverlayBackgroundBlurMode.PROGRESSIVE -> R.string.settings_quick_search_blur_progressive_summary
-                                OverlayBackgroundBlurMode.NONE -> R.string.settings_quick_search_blur_clear_summary
+                            when {
+                                shaderSupported -> R.string.settings_glass_summary
+                                glassSupported -> R.string.settings_glass_fallback_summary
+                                else -> R.string.page_glass_unavailable
                             },
                         ),
-                        backdrop = backdrop,
-                        enabled = settings.enableGlassBlur,
-                    )
-                    SmoothSliderPreference(
-                        value = settings.overlayBlurRadiusDp.toFloat(),
-                        onValueCommit = { onChangeOverlayBlurRadius(it.roundToInt()) },
-                        title = "模糊半径",
-                        summary = stringResource(R.string.settings_quick_search_radius_summary),
-                        valueText = { "R=${it.roundToInt()} dp" },
-                        valueRange = 10f..80f,
-                        enabled = settings.enableGlassBlur,
                     )
                 }
             }
 
-            // === 2. EDGE GESTURES & PIE WHEEL ===
-            item(key = "edge_wheel_title", contentType = "section_header") {
-                SmallTitle(text = "边缘手势与扇形轮盘")
-            }
             item(key = "edge_card", contentType = "card") {
+                SettingsGroupTitle(R.string.page_edge_service)
                 Card(modifier = cardModifier) {
                     SwitchPreference(
                         checked = edge.overlayEnabled,
                         onCheckedChange = { enabled ->
                             if (enabled) {
+                                canDrawOverlay = Settings.canDrawOverlays(context)
                                 if (!canDrawOverlay && !accRunning) {
-                                    onShowNotice("请先开启「无障碍服务」或授予悬浮窗权限")
+                                    onShowNotice(context.getString(R.string.page_edge_permission_required))
                                     EvoAccessibilityService.openAccessibilitySettings(context)
                                     return@SwitchPreference
                                 }
@@ -393,14 +285,35 @@ fun SettingsScreen(
                                 EdgeOverlayService.stop(context)
                             }
                         },
-                        title = "边缘触发区",
+                        title = stringResource(R.string.page_edge_toggle),
                         summary = when {
-                            accRunning && edge.overlayEnabled -> "无障碍运行中"
-                            overlayRunning -> "悬浮窗运行中"
+                            accRunning && edge.overlayEnabled -> stringResource(R.string.page_edge_using_accessibility)
+                            overlayRunning -> stringResource(R.string.page_edge_using_overlay)
                             !canDrawOverlay && !accRunning -> stringResource(R.string.settings_edge_permission_summary)
                             else -> null
                         },
                     )
+                    ArrowPreference(
+                        title = stringResource(R.string.page_accessibility),
+                        summary = stringResource(if (accRunning) R.string.page_running else R.string.page_not_running),
+                        onClick = { EvoAccessibilityService.openAccessibilitySettings(context) },
+                    )
+                    ArrowPreference(
+                        title = stringResource(R.string.page_overlay_permission),
+                        summary = stringResource(if (canDrawOverlay) R.string.page_granted else R.string.page_not_granted),
+                        onClick = {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}"),
+                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                            runCatching { context.startActivity(intent) }
+                        },
+                    )
+                }
+            }
+            if (edge.overlayEnabled) item(key = "edge_gestures", contentType = "card") {
+                SettingsGroupTitle(R.string.page_edge_gestures)
+                Card(modifier = cardModifier) {
                     GlassDropdownPreference(
                         items = triggerModeLabels,
                         selectedIndex = EdgeTriggerMode.entries.indexOf(edge.triggerMode).coerceAtLeast(0),
@@ -417,7 +330,6 @@ fun SettingsScreen(
                             },
                         ),
                         backdrop = backdrop,
-                        enabled = edge.overlayEnabled,
                     )
                     AnimatedVisibility(
                         visible = edge.triggerMode == EdgeTriggerMode.DIRECT_SWIPE,
@@ -435,7 +347,6 @@ fun SettingsScreen(
                                 },
                                 title = "短内滑动作",
                                 backdrop = backdrop,
-                                enabled = edge.overlayEnabled,
                             )
                             GlassDropdownPreference(
                                 items = actionLabels,
@@ -447,7 +358,6 @@ fun SettingsScreen(
                                 },
                                 title = "长内滑动作",
                                 backdrop = backdrop,
-                                enabled = edge.overlayEnabled,
                             )
                             GlassDropdownPreference(
                                 items = actionLabels,
@@ -459,7 +369,6 @@ fun SettingsScreen(
                                 },
                                 title = "上滑动作",
                                 backdrop = backdrop,
-                                enabled = edge.overlayEnabled,
                             )
                             GlassDropdownPreference(
                                 items = actionLabels,
@@ -471,7 +380,6 @@ fun SettingsScreen(
                                 },
                                 title = "下滑动作",
                                 backdrop = backdrop,
-                                enabled = edge.overlayEnabled,
                             )
                             GlassDropdownPreference(
                                 items = actionLabels,
@@ -483,72 +391,62 @@ fun SettingsScreen(
                                 },
                                 title = "角落斜滑动作",
                                 backdrop = backdrop,
-                                enabled = edge.overlayEnabled,
                             )
                         }
                     }
+                }
+            }
+            if (edge.overlayEnabled) item(key = "edge_sides", contentType = "card") {
+                SettingsGroupTitle(R.string.page_edge_sides)
+                Card(modifier = cardModifier) {
                     SwitchPreference(
                         checked = edge.leftEdgeEnabled,
                         onCheckedChange = { v -> onUpdateEdge { it.copy(leftEdgeEnabled = v) } },
                         title = "左侧边缘",
-                        enabled = edge.overlayEnabled,
                     )
                     SwitchPreference(
                         checked = edge.rightEdgeEnabled,
                         onCheckedChange = { v -> onUpdateEdge { it.copy(rightEdgeEnabled = v) } },
                         title = "右侧边缘",
-                        enabled = edge.overlayEnabled,
                     )
-                    SwitchPreference(
-                        checked = edge.cornerGestureEnabled,
-                        onCheckedChange = { v -> onUpdateEdge { it.copy(cornerGestureEnabled = v) } },
-                        title = stringResource(R.string.settings_edge_corners),
-                        summary = stringResource(
-                            if (edge.triggerMode == EdgeTriggerMode.PIE_WHEEL) R.string.settings_edge_corner_wheel_summary
-                            else R.string.settings_edge_corners_summary,
-                        ),
-                        enabled = edge.overlayEnabled,
-                    )
-                    CornerSizePreferences(edge, onUpdateEdge)
                     SwitchPreference(
                         checked = edge.previewVisible,
                         onCheckedChange = { v -> onUpdateEdge { it.copy(previewVisible = v) } },
                         title = "触发区预览",
-                        enabled = edge.overlayEnabled,
                     )
                     SwitchPreference(
                         checked = edge.hyperOsAntiConflict,
                         onCheckedChange = { v -> onUpdateEdge { it.copy(hyperOsAntiConflict = v) } },
                         title = "防侧滑冲突",
                         summary = stringResource(R.string.settings_edge_anti_conflict_summary),
-                        enabled = edge.overlayEnabled,
                     )
                     SwitchPreference(
                         checked = edge.hideInLandscape,
                         onCheckedChange = { v -> onUpdateEdge { it.copy(hideInLandscape = v) } },
                         title = "横屏隐藏触发区",
-                        enabled = edge.overlayEnabled,
                     )
                     SwitchPreference(
                         checked = edge.allowTapTrigger,
                         onCheckedChange = { v -> onUpdateEdge { it.copy(allowTapTrigger = v) } },
                         title = "轻点呼出",
                         summary = stringResource(R.string.settings_edge_tap_summary),
-                        enabled = edge.overlayEnabled,
                     )
                     SwitchPreference(
                         checked = edge.hapticFeedback,
                         onCheckedChange = { v -> onUpdateEdge { it.copy(hapticFeedback = v) } },
                         title = "震动反馈",
-                        enabled = edge.overlayEnabled,
                     )
+                }
+            }
+            if (sidesEnabled) item(key = "edge_dimensions", contentType = "card") {
+                SettingsGroupTitle(R.string.page_edge_dimensions)
+                Card(modifier = cardModifier) {
                     SmoothSliderPreference(
                         value = edge.edgeWidthDp.toFloat(),
                         onValueCommit = { v -> onUpdateEdge { it.copy(edgeWidthDp = v.roundToInt()) } },
                         title = "触发条宽度",
                         valueText = { "${it.roundToInt()} dp" },
                         valueRange = 12f..40f,
-                        enabled = edge.overlayEnabled,
                     )
                     SmoothSliderPreference(
                         value = edge.edgeHeightDp.toFloat(),
@@ -556,7 +454,6 @@ fun SettingsScreen(
                         title = "触发条高度",
                         valueText = { "${it.roundToInt()} dp" },
                         valueRange = 64f..196f,
-                        enabled = edge.overlayEnabled,
                     )
                     SmoothSliderPreference(
                         value = edge.edgeVerticalBias,
@@ -564,7 +461,6 @@ fun SettingsScreen(
                         title = "垂直位置",
                         valueText = { "${(it * 100).roundToInt()}%" },
                         valueRange = 0.08f..0.90f,
-                        enabled = edge.overlayEnabled,
                     )
                     SmoothSliderPreference(
                         value = edge.handleAlpha,
@@ -573,18 +469,32 @@ fun SettingsScreen(
                         summary = stringResource(R.string.settings_edge_alpha_summary),
                         valueText = { "${(it * 100).roundToInt()}%" },
                         valueRange = 0f..0.5f,
-                        enabled = edge.overlayEnabled,
                     )
                 }
             }
 
+            if (edge.overlayEnabled) item(key = "edge_corners", contentType = "card") {
+                SettingsGroupTitle(R.string.page_edge_corners)
+                Card(modifier = cardModifier) {
+                    SwitchPreference(
+                        checked = edge.cornerGestureEnabled,
+                        onCheckedChange = { v -> onUpdateEdge { it.copy(cornerGestureEnabled = v) } },
+                        title = stringResource(R.string.settings_edge_corners),
+                        summary = stringResource(
+                            if (edge.triggerMode == EdgeTriggerMode.PIE_WHEEL) R.string.settings_edge_corner_wheel_summary
+                            else R.string.settings_edge_corners_summary,
+                        ),
+                    )
+                    if (edge.cornerGestureEnabled) CornerSizePreferences(edge, onUpdateEdge)
+                }
+            }
+
             item(key = "pie_card", contentType = "card") {
-                val pieEnabled = edge.overlayEnabled && edge.triggerMode == EdgeTriggerMode.PIE_WHEEL
-                val sideWheelEnabled = pieEnabled && (edge.leftEdgeEnabled || edge.rightEdgeEnabled)
+                SettingsGroupTitle(R.string.editor_wheel_title)
                 Card(modifier = cardModifier) {
                     ArrowPreference(
-                        title = "扇区配置",
-                        summary = "${settings.wheelSlots.size}/8 个扇区",
+                        title = stringResource(R.string.page_wheel_edit),
+                        summary = stringResource(R.string.page_wheel_slots, settings.wheelSlots.size, WheelSlotItem.MAX_WHEEL_SLOTS),
                         onClick = onOpenWheelEditor,
                     )
                     GlassDropdownPreference(
@@ -596,63 +506,61 @@ fun SettingsScreen(
                         title = "轮盘显示样式",
                         backdrop = backdrop,
                     )
-                    SmoothSliderPreference(
+                    if (sideWheelEnabled) SmoothSliderPreference(
                         value = edge.wheelCenterZoneDp.toFloat(),
                         onValueCommit = { v -> onUpdateEdge { it.copy(wheelCenterZoneDp = v.roundToInt()) } },
                         title = "中心快搜区半径",
                         summary = stringResource(R.string.settings_wheel_center_radius_summary),
                         valueText = { "${it.roundToInt()} dp" },
                         valueRange = 48f..116f,
-                        enabled = sideWheelEnabled,
                     )
-                    SmoothSliderPreference(
+                    if (pieEnabled) SmoothSliderPreference(
                         value = edge.wheelRadiusDp.toFloat(),
                         onValueCommit = { v -> onUpdateEdge { it.copy(wheelRadiusDp = v.roundToInt()) } },
                         title = "外圈半径",
                         summary = stringResource(R.string.settings_wheel_outer_radius_summary),
                         valueText = { "${it.roundToInt()} dp" },
                         valueRange = 110f..240f,
-                        enabled = pieEnabled,
                     )
-                    SmoothSliderPreference(
+                    if (pieEnabled) SmoothSliderPreference(
                         value = edge.wheelOrbSizeDp.toFloat(),
                         onValueCommit = { v -> onUpdateEdge { it.copy(wheelOrbSizeDp = v.roundToInt()) } },
                         title = "图标大小",
                         valueText = { "${it.roundToInt()} dp" },
                         valueRange = 42f..68f,
-                        enabled = pieEnabled,
                     )
-                    SmoothSliderPreference(
+                    if (sideWheelEnabled) SmoothSliderPreference(
                         value = edge.wheelTriggerSlopDp.toFloat(),
                         onValueCommit = { v -> onUpdateEdge { it.copy(wheelTriggerSlopDp = v.roundToInt()) } },
                         title = "触发滑距",
                         summary = stringResource(R.string.settings_wheel_slop_summary),
                         valueText = { "${it.roundToInt()} dp" },
                         valueRange = 4f..24f,
-                        enabled = sideWheelEnabled,
                     )
+                }
+            }
+            if (pieEnabled) item(key = "pie_icons", contentType = "card") {
+                SettingsGroupTitle(R.string.page_wheel_icons)
+                Card(modifier = cardModifier) {
                     SwitchPreference(
                         checked = edge.wheelTransparentOrbs,
                         onCheckedChange = { v -> onUpdateEdge { it.copy(wheelTransparentOrbs = v) } },
                         title = "无底悬浮图标",
                         summary = stringResource(R.string.settings_wheel_transparent_summary),
-                        enabled = pieEnabled,
                     )
                     SwitchPreference(
                         checked = edge.wheelHideCenterHub,
                         onCheckedChange = { v -> onUpdateEdge { it.copy(wheelHideCenterHub = v) } },
                         title = "隐藏中心球",
                         summary = stringResource(R.string.settings_wheel_center_summary),
-                        enabled = pieEnabled,
                     )
                     SwitchPreference(
                         checked = edge.wheelSubmenuEnabled,
                         onCheckedChange = { v -> onUpdateEdge { it.copy(wheelSubmenuEnabled = v) } },
                         title = stringResource(R.string.settings_wheel_submenu_title),
                         summary = stringResource(R.string.settings_wheel_submenu_summary),
-                        enabled = pieEnabled,
                     )
-                    SmoothSliderPreference(
+                    if (edge.wheelSubmenuEnabled) SmoothSliderPreference(
                         value = edge.wheelSubmenuHoldMs.toFloat(),
                         onValueCommit = { v ->
                             val snapped = ((v / 100f).roundToInt() * 100).coerceIn(EdgeConfig.SUBMENU_HOLD_MS_RANGE)
@@ -666,18 +574,16 @@ fun SettingsScreen(
                         },
                         valueRange = EdgeConfig.SUBMENU_HOLD_MS_RANGE.first.toFloat()..EdgeConfig.SUBMENU_HOLD_MS_RANGE.last.toFloat(),
                         steps = 8,
-                        enabled = pieEnabled && edge.wheelSubmenuEnabled,
                     )
                 }
             }
 
-            // === 3. SEARCH BEHAVIOR & SECTIONS ===
-            item(key = "search_behavior_title", contentType = "section_header") { SmallTitle(text = "搜索与显示") }
-            item(key = "search_behavior_card", contentType = "card") {
+            item(key = "home_apps_card", contentType = "card") {
+                SettingsGroupTitle(R.string.page_home_apps)
                 Card(modifier = cardModifier) {
                     ArrowPreference(
-                        title = "置顶与隐藏应用",
-                        summary = "置顶 ${settings.pinnedAppOrder.size} · 隐藏 ${settings.hiddenPackages.size}",
+                        title = stringResource(R.string.editor_app_manager),
+                        summary = stringResource(R.string.page_app_counts, settings.pinnedAppOrder.size, settings.hiddenPackages.size),
                         onClick = onOpenAppManager,
                     )
                     ArrowPreference(
@@ -706,6 +612,11 @@ fun SettingsScreen(
                         valueText = { "${it.roundToInt()} 个" },
                         valueRange = 8f..30f,
                     )
+                }
+            }
+            item(key = "search_behavior_card", contentType = "card") {
+                SettingsGroupTitle(R.string.page_search_behavior)
+                Card(modifier = cardModifier) {
                     GlassDropdownPreference(
                         items = suggestionLabels,
                         selectedIndex = SuggestionSourceOption.entries.indexOf(settings.suggestionSource).coerceAtLeast(0),
@@ -735,6 +646,11 @@ fun SettingsScreen(
                         title = "应用内打开网页",
                         summary = stringResource(R.string.settings_search_custom_tabs_summary),
                     )
+                }
+            }
+            item(key = "search_input_card", contentType = "card") {
+                SettingsGroupTitle(R.string.page_search_input)
+                Card(modifier = cardModifier) {
                     SwitchPreference(
                         checked = settings.enableClipboardHint,
                         onCheckedChange = onToggleClipboardHint,
@@ -766,13 +682,16 @@ fun SettingsScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    SmallTitle(text = stringResource(R.string.settings_search_source_order))
+                    SmallTitle(
+                        text = stringResource(R.string.settings_search_source_order),
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                        insideMargin = PaddingValues(start = 28.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
+                    )
                     ReorderModeTogglePill(
                         isReordering = isReorderingSections,
                         onToggle = { isReorderingSections = !isReorderingSections },
-                        modifier = Modifier.padding(end = 16.dp),
+                        modifier = Modifier.padding(end = 12.dp),
                     )
                 }
             }
@@ -791,34 +710,27 @@ fun SettingsScreen(
                         onReorderCommit = onCommitSectionOrder,
                         modifier = Modifier.padding(vertical = 4.dp),
                     ) { sec, _, dragHandle ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = sec.title,
-                                style = MiuixTheme.textStyles.headline1,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f),
+                        val rowMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                        if (isReorderingSections) {
+                            BasicComponent(
+                                title = sec.title,
+                                insideMargin = rowMargin,
+                                endActions = { dragHandle() },
                             )
-                            if (isReorderingSections) {
-                                dragHandle()
-                            } else {
-                                Switch(
-                                    checked = sec !in settings.disabledSections,
-                                    onCheckedChange = { enabled -> onToggleSection(sec, enabled) },
-                                )
-                            }
+                        } else {
+                            SwitchPreference(
+                                title = sec.title,
+                                insideMargin = rowMargin,
+                                checked = sec !in settings.disabledSections,
+                                onCheckedChange = { enabled -> onToggleSection(sec, enabled) },
+                            )
                         }
                     }
                 }
             }
 
-            // === 4. SCREEN OCR & QR SCANNER ===
-            item(key = "ocr_title", contentType = "section_header") { SmallTitle(text = "识屏与扫码") }
             item(key = "ocr_card", contentType = "card") {
+                SettingsGroupTitle(R.string.page_ocr)
                 val isPaddle = ocr.engine == OcrEngineOption.PADDLE_OFFLINE && BuildConfig.HAS_EMBEDDED_PADDLE_OCR
                 val isBaidu = ocr.engine == OcrEngineOption.BAIDU_GENERAL || ocr.engine == OcrEngineOption.BAIDU_ACCURATE
                 val isXunfei = ocr.engine == OcrEngineOption.XUNFEI_ONLINE
@@ -834,7 +746,7 @@ fun SettingsScreen(
                     )
                     GlassDropdownPreference(
                         items = ocrEngineLabels,
-                        selectedIndex = availableOcrEngines.indexOf(ocr.engine).coerceAtLeast(0),
+                        selectedIndex = availableOcrEngines.indexOf(ocr.engine),
                         onSelectedIndexChange = { idx ->
                             availableOcrEngines.getOrNull(idx)?.let { eng ->
                                 onUpdateOcr { it.copy(engine = eng) }
@@ -923,9 +835,8 @@ fun SettingsScreen(
                 }
             }
 
-            // === 5. ROOT SYNC, SHORTCUT SCAN & BACKUP ===
-            item(key = "integrations_title", contentType = "section_header") { SmallTitle(text = "Root 同步与数据备份") }
             item(key = "integrations_card", contentType = "card") {
+                SettingsGroupTitle(R.string.page_index_sync)
                 Card(modifier = cardModifier) {
                     SwitchPreference(
                         checked = settings.enableRootBrowserSync,
@@ -934,10 +845,10 @@ fun SettingsScreen(
                         summary = stringResource(R.string.settings_root_sync_summary),
                     )
                     ArrowPreference(
-                        title = if (isScanningShortcuts) "正在扫描应用捷径…" else stringResource(R.string.settings_shortcut_scan_title),
+                        title = stringResource(if (isScanningShortcuts) R.string.page_scanning else R.string.settings_shortcut_scan_title),
                         summary = lastShortcutScanNotice.ifBlank {
                             if (settings.shortcuts.isNotEmpty()) {
-                                "已收录 ${settings.shortcuts.size} 项捷径"
+                                stringResource(R.string.page_indexed_shortcuts, settings.shortcuts.size)
                             } else {
                                 stringResource(R.string.settings_shortcut_scan_default_summary)
                             }
@@ -946,10 +857,9 @@ fun SettingsScreen(
                         onClick = onScanLauncherShortcuts,
                     )
                     ArrowPreference(
-                        title = if (isSyncingBrowser) "正在同步浏览器…" else "立即同步浏览器",
-                        summary = lastBrowserSyncNotice.ifBlank {
-                            "$totalBrowserCount 条 · $lastSyncLabel"
-                        },
+                        title = stringResource(if (isSyncingBrowser) R.string.page_browser_syncing else R.string.page_browser_sync),
+                        summary = stringResource(R.string.page_browser_index, totalBrowserCount, lastSyncLabel) +
+                            if (lastBrowserSyncNotice.isBlank()) "" else "\n$lastBrowserSyncNotice",
                         enabled = !isSyncingBrowser,
                         onClick = onSyncBrowserNow,
                     )
@@ -963,41 +873,29 @@ fun SettingsScreen(
                             onClick = onClearBrowserCache,
                         )
                     }
+                }
+            }
+            item(key = "backup_card", contentType = "card") {
+                SettingsGroupTitle(R.string.page_backup)
+                Card(modifier = cardModifier) {
                     ArrowPreference(
-                        title = "导入备份",
+                        title = stringResource(R.string.page_import),
                         summary = stringResource(R.string.settings_backup_import_summary),
                         onClick = onImportBackup,
                     )
                     ArrowPreference(
-                        title = "导出备份",
+                        title = stringResource(R.string.page_export),
                         summary = stringResource(R.string.settings_backup_export_summary),
                         onClick = onExportBackup,
                     )
                 }
             }
 
-            // === 6. SYSTEM PERMISSIONS & ABOUT ===
-            item(key = "perm_title", contentType = "section_header") { SmallTitle(text = "权限与关于") }
-            item(key = "perm_card", contentType = "card") {
+            item(key = "about_card", contentType = "card") {
+                SettingsGroupTitle(R.string.page_about)
                 Card(modifier = cardModifier) {
                     ArrowPreference(
-                        title = "无障碍服务",
-                        summary = if (accRunning) "运行中" else "未开启",
-                        onClick = { EvoAccessibilityService.openAccessibilitySettings(context) },
-                    )
-                    ArrowPreference(
-                        title = "悬浮窗权限",
-                        summary = if (canDrawOverlay) "已授权" else "未授权",
-                        onClick = {
-                            val intent = Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:${context.packageName}"),
-                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                            runCatching { context.startActivity(intent) }
-                        },
-                    )
-                    ArrowPreference(
-                        title = "应用详情",
+                        title = stringResource(R.string.app_details),
                         onClick = {
                             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
                                 data = Uri.fromParts("package", context.packageName, null)
@@ -1017,6 +915,11 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun SettingsGroupTitle(@StringRes title: Int) {
+    SmallTitle(text = stringResource(title), modifier = Modifier.semantics { heading() })
+}
+
+@Composable
 private fun CornerSizePreferences(edge: EdgeConfig, onUpdate: ((EdgeConfig) -> EdgeConfig) -> Unit) {
     @Composable
     fun Dimension(title: Int, value: Int, range: IntRange, update: EdgeConfig.(Int) -> EdgeConfig) {
@@ -1026,7 +929,6 @@ private fun CornerSizePreferences(edge: EdgeConfig, onUpdate: ((EdgeConfig) -> E
             title = stringResource(title),
             valueText = { "${it.roundToInt()} dp" },
             valueRange = range.first.toFloat()..range.last.toFloat(),
-            enabled = edge.overlayEnabled && edge.cornerGestureEnabled,
         )
     }
     Dimension(R.string.settings_corner_horizontal_width, edge.cornerHorizontalWidthDp, EdgeConfig.CORNER_HORIZONTAL_WIDTH_DP) {
@@ -1052,7 +954,6 @@ private fun SmoothSliderPreference(
     valueRange: ClosedFloatingPointRange<Float>,
     summary: String? = null,
     steps: Int = 0,
-    enabled: Boolean = true,
     showKeyPoints: Boolean = steps > 0,
     hapticEffect: SliderDefaults.SliderHapticEffect = if (steps > 0) {
         SliderDefaults.SliderHapticEffect.Step
@@ -1065,9 +966,7 @@ private fun SmoothSliderPreference(
     val latestOnCommit by rememberUpdatedState(onValueCommit)
 
     LaunchedEffect(value) {
-        if (!isDragging) {
-            draft = value
-        }
+        if (!isDragging) draft = value
     }
 
     SliderPreference(
@@ -1077,65 +976,16 @@ private fun SmoothSliderPreference(
             draft = next
         },
         onValueChangeFinished = {
-            val committed = draft
+            val changed = isDragging && draft != value
             isDragging = false
-            latestOnCommit(committed)
+            if (changed) latestOnCommit(draft)
         },
         title = title,
         summary = summary,
         valueText = valueText(draft),
         valueRange = valueRange,
         steps = steps,
-        enabled = enabled,
         showKeyPoints = showKeyPoints,
         hapticEffect = hapticEffect,
     )
-}
-
-@Composable
-private fun StatusChip(
-    symbol: VariableSymbol,
-    label: String,
-    value: String,
-    active: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .squircleClip(12.dp)
-            .squircleBackground(
-                if (active) MiuixTheme.colorScheme.tertiaryContainer else MiuixTheme.colorScheme.surfaceContainerHigh,
-                12.dp,
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 9.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            EvoSymbolIcon(
-                symbol = symbol,
-                contentDescription = null,
-                tint = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantActions,
-                size = EvoIcons.SizeInline,
-            )
-            Text(
-                text = label,
-                style = MiuixTheme.textStyles.footnote2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = 1,
-            )
-        }
-        Text(
-            text = value,
-            style = MiuixTheme.textStyles.footnote1,
-            color = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
-    }
 }

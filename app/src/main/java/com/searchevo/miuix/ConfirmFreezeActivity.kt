@@ -5,20 +5,29 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.searchevo.miuix.data.UserSettings
+import com.searchevo.miuix.ui.components.panelScroll
 import com.searchevo.miuix.ui.theme.SearchEvoTheme
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.layout.DialogDefaults
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.window.WindowDialog
 
 class ConfirmFreezeActivity : ComponentActivity() {
@@ -39,33 +48,60 @@ class ConfirmFreezeActivity : ComponentActivity() {
             var show by remember { mutableStateOf(true) }
             var busy by remember { mutableStateOf(false) }
             SearchEvoTheme(themeMode = settings.themeMode) {
+                val dismiss: () -> Unit = { if (!busy) show = false }
                 WindowDialog(
                     show = show,
-                    title = "冻结「$label」？",
-                    summary = "将停止此应用（$target），之后可从应用列表解冻。",
-                    onDismissRequest = { if (!busy) show = false },
+                    onDismissRequest = dismiss,
                     onDismissFinished = ::finish,
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                        TextButton("取消", onClick = { show = false }, enabled = !busy, modifier = Modifier.weight(1f))
-                        TextButton(
-                            text = "冻结",
-                            enabled = !busy,
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                            onClick = {
-                                busy = true
-                                lifecycleScope.launch {
-                                    val ok = repo.freezeAppWithRoot(target)
-                                    if (ok) {
-                                        repo.refreshSinglePackage(target)
-                                    }
-                                    val notice = if (ok) "已冻结「$label」" else "冻结失败：请检查 Root 权限"
-                                    Toast.makeText(this@ConfirmFreezeActivity, notice, Toast.LENGTH_SHORT).show()
-                                    show = false
-                                }
-                            },
+                    // Stock title/summary slots are outside the scrollable body. Long app names
+                    // and package IDs must not push the confirmation row out of a short window.
+                    Column(
+                        modifier = Modifier.panelScroll(),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.window_freeze_title, label),
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MiuixTheme.textStyles.title4,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            color = DialogDefaults.titleColor(),
                         )
+                        Text(
+                            text = stringResource(R.string.window_freeze_summary, target),
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MiuixTheme.textStyles.body1,
+                            textAlign = TextAlign.Center,
+                            color = DialogDefaults.summaryColor(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                            TextButton(
+                                text = stringResource(android.R.string.cancel),
+                                onClick = dismiss,
+                                enabled = show && !busy,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                text = stringResource(R.string.window_freeze),
+                                enabled = show && !busy,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.textButtonColorsPrimary(),
+                                onClick = {
+                                    if (!show || busy) return@TextButton
+                                    busy = true
+                                    lifecycleScope.launch {
+                                        val ok = repo.freezeAppWithRoot(target)
+                                        if (ok) {
+                                            repo.refreshSinglePackage(target)
+                                        }
+                                        val notice = if (ok) "已冻结「$label」" else "冻结失败：请检查 Root 权限"
+                                        Toast.makeText(this@ConfirmFreezeActivity, notice, Toast.LENGTH_SHORT).show()
+                                        show = false
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }

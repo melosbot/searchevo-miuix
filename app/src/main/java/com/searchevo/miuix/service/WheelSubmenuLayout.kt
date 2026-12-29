@@ -213,10 +213,10 @@ internal object WheelSubmenuLayout {
             val actualSpan = desiredStep * (take - 1)
 
             // Prefer centering along the outward approach direction, clamped cleanly inside the valid arc.
-            val arcEnd = arc.startRad + arc.sweepRad
             val arcMid = arc.startRad + arc.sweepRad / 2.0
-            val preferredCenter = arcMid + normalizedAngleDiff(approachAngle, arcMid)
-            val clampedCenter = preferredCenter.coerceIn(arc.startRad + actualSpan / 2.0, arcEnd - actualSpan / 2.0)
+            // A full arc has zero slack. Subtract once to avoid inverting the bounds by one ULP.
+            val slack = (arc.sweepRad - actualSpan).coerceAtLeast(0.0) / 2.0
+            val clampedCenter = arcMid + normalizedAngleDiff(approachAngle, arcMid).coerceIn(-slack, slack)
             val start = clampedCenter - actualSpan / 2.0
 
             repeat(take) { i ->

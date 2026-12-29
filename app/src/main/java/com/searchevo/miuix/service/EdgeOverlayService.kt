@@ -24,7 +24,6 @@ import com.searchevo.miuix.MainActivity
 import com.searchevo.miuix.OverlaySearchActivity
 import com.searchevo.miuix.R
 import com.searchevo.miuix.SearchEvoApp
-import com.searchevo.miuix.data.FloatingGlassStyle
 import com.searchevo.miuix.data.toFloatingGlassStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

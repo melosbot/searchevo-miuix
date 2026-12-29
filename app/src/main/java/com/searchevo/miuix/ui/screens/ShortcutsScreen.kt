@@ -2,30 +2,28 @@ package com.searchevo.miuix.ui.screens
 
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -39,18 +37,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.searchevo.miuix.R
 import com.searchevo.miuix.SearchEvoApp
 import com.searchevo.miuix.data.AppShortcutItem
 import com.searchevo.miuix.data.PinyinMatcher
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.UserSettings
+import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.hasSubmenu
 import com.searchevo.miuix.data.isShellShortcut
 import com.searchevo.miuix.data.sortShortcutsByPriority
@@ -59,19 +66,25 @@ import com.searchevo.miuix.ui.components.AppIconView
 import com.searchevo.miuix.ui.components.EvoIcons
 import com.searchevo.miuix.ui.components.EvoSymbolIcon
 import com.searchevo.miuix.ui.components.GroupedCardItemContainer
-import com.searchevo.miuix.ui.components.PinActionButton
 import com.searchevo.miuix.ui.components.ReorderModeTogglePill
 import com.searchevo.miuix.ui.components.ShortcutIconView
 import com.searchevo.miuix.ui.components.SmoothReorderColumn
 import com.searchevo.miuix.ui.components.WheelSlotIconView
 import top.yukonga.miuix.kmp.anim.folmeSpring
+import top.yukonga.miuix.kmp.basic.Badge
+import top.yukonga.miuix.kmp.basic.BadgedBox
+import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.DropdownEntry
+import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.glass.GlassDropdownPopup
 import top.yukonga.miuix.kmp.glass.GlassMotion
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Add
@@ -79,13 +92,14 @@ import top.yukonga.miuix.kmp.icon.symbol.Clear
 import top.yukonga.miuix.kmp.icon.symbol.CollapseList
 import top.yukonga.miuix.kmp.icon.symbol.Edit
 import top.yukonga.miuix.kmp.icon.symbol.ExpandList
-import top.yukonga.miuix.kmp.icon.symbol.FreezePanes
+import top.yukonga.miuix.kmp.icon.symbol.More
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.Reset
 import top.yukonga.miuix.kmp.icon.symbol.Search
-import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.PopupLayout
+import top.yukonga.miuix.kmp.utils.overScrollHorizontal
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
@@ -96,6 +110,8 @@ fun ShortcutsScreen(
     topPadding: Dp,
     bottomPadding: Dp,
     scrollBehavior: ScrollBehavior,
+    listState: LazyListState,
+    backdrop: Backdrop?,
     onOpenWheelEditor: () -> Unit,
     onAddEngine: () -> Unit,
     onEditEngine: (SearchEngine) -> Unit,
@@ -189,32 +205,33 @@ fun ShortcutsScreen(
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = 780.dp)
+                .fillMaxSize()
                 .scrollEndHaptic()
                 .overScrollVertical(onOffsetChanged = { scrollBehavior.state.overscrollOffset = it })
                 .nestedScroll(scrollBehavior.nestedScrollConnection),
+            overscrollEffect = null,
             contentPadding = PaddingValues(
-                top = topPadding + 4.dp,
+                top = topPadding,
                 bottom = bottomPadding + 16.dp,
             ),
         ) {
-            // === 1. COMPACT PIE WHEEL PREVIEW (PINNED AT TOP OF SHORTCUTS TAB) ===
             item(key = "wheel_banner", contentType = "section_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    SmallTitle(text = "扇形轮盘 (${settings.wheelSlots.size}/8)")
+                    ListTitle(stringResource(R.string.page_wheel_count, settings.wheelSlots.size, WheelSlotItem.MAX_WHEEL_SLOTS))
                     IconButton(
                         onClick = onOpenWheelEditor,
                         modifier = Modifier.padding(end = 12.dp),
                     ) {
                         EvoSymbolIcon(
                             symbol = MiuixIcons.Symbol.Edit,
-                            contentDescription = "编辑轮盘",
+                            contentDescription = stringResource(R.string.page_wheel_edit),
                             tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                             size = EvoIcons.SizeRow,
                         )
@@ -225,57 +242,30 @@ fun ShortcutsScreen(
             item(key = "wheel_card", contentType = "wheel_preview") {
                 Card(modifier = cardModifier) {
                     LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth().overScrollHorizontal(),
+                        overscrollEffect = null,
+                        contentPadding = PaddingValues(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         items(settings.wheelSlots, key = { it.id }) { slot ->
-                            Box(
-                                modifier = Modifier
-                                    .width(56.dp)
-                                    .squircleClip(14.dp)
-                                    .squircleBackground(MiuixTheme.colorScheme.surfaceContainerHigh, 14.dp)
-                                    .clickable(onClick = onOpenWheelEditor),
+                            PreviewItem(
+                                label = slot.label,
+                                onClickLabel = stringResource(R.string.page_wheel_edit),
+                                onClick = onOpenWheelEditor,
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 8.dp, horizontal = 4.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                BadgedBox(
+                                    badge = {
+                                        if (slot.hasSubmenu) {
+                                            val children = stringResource(R.string.page_wheel_children, slot.children.size)
+                                            Badge(
+                                                modifier = Modifier.clearAndSetSemantics { contentDescription = children },
+                                                containerColor = MiuixTheme.colorScheme.primary,
+                                                contentColor = MiuixTheme.colorScheme.onPrimary,
+                                            ) { Text(slot.children.size.toString()) }
+                                        }
+                                    },
                                 ) {
-                                    WheelSlotIconView(
-                                        slot = slot,
-                                        size = 30.dp,
-                                    )
-                                    Spacer(Modifier.height(5.dp))
-                                    Text(
-                                        text = slot.label,
-                                        style = MiuixTheme.textStyles.footnote2,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (slot.hasSubmenu) {
-                                    Row(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(top = 5.dp, end = 5.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(4.dp)
-                                                .clip(CircleShape)
-                                                .background(MiuixTheme.colorScheme.primary),
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .size(3.5.dp)
-                                                .clip(CircleShape)
-                                                .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.72f)),
-                                        )
-                                    }
+                                    WheelSlotIconView(slot = slot, size = 40.dp)
                                 }
                             }
                         }
@@ -283,14 +273,13 @@ fun ShortcutsScreen(
                 }
             }
 
-            // === 2. SEARCH ENGINES (SINGLE HEADER TOGGLE + EXPLICIT SORT MODE) ===
             item(key = "engines_header", contentType = "section_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    SmallTitle(text = "搜索引擎 ($enabledEngineCount/${sortedEngines.size})")
+                    ListTitle(stringResource(R.string.page_engine_count, enabledEngineCount, sortedEngines.size))
                     Row(
                         modifier = Modifier.padding(end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -306,7 +295,7 @@ fun ShortcutsScreen(
                             IconButton(onClick = onResetEngines) {
                                 EvoSymbolIcon(
                                     symbol = MiuixIcons.Symbol.Reset,
-                                    contentDescription = "重置引擎",
+                                    contentDescription = stringResource(R.string.page_reset_engines),
                                     tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                                     size = EvoIcons.SizeRow,
                                 )
@@ -314,7 +303,7 @@ fun ShortcutsScreen(
                             IconButton(onClick = onAddEngine) {
                                 EvoSymbolIcon(
                                     symbol = MiuixIcons.Symbol.Add,
-                                    contentDescription = "添加引擎",
+                                    contentDescription = stringResource(R.string.page_add_engine),
                                     tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                                     size = EvoIcons.SizeRow,
                                 )
@@ -328,7 +317,7 @@ fun ShortcutsScreen(
                         ) {
                             EvoSymbolIcon(
                                 symbol = if (enginesExpanded) MiuixIcons.Symbol.CollapseList else MiuixIcons.Symbol.ExpandList,
-                                contentDescription = if (enginesExpanded) "收起引擎列表" else "展开引擎列表",
+                                contentDescription = stringResource(if (enginesExpanded) R.string.page_engine_collapse else R.string.page_engine_expand),
                                 tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                                 size = EvoIcons.SizeRow,
                             )
@@ -352,44 +341,30 @@ fun ShortcutsScreen(
                         },
                         label = "enginesCardContent",
                     ) { expanded ->
-                        if (!expanded) {
+                        if (!expanded || sortedEngines.isEmpty()) {
                             if (enabledEngines.isEmpty()) {
                                 Text(
-                                    text = "当前未启用搜索引擎，点击右上角展开开启",
+                                    text = stringResource(
+                                        if (sortedEngines.isEmpty()) R.string.page_no_engines else R.string.page_no_active_engines,
+                                    ),
                                     style = MiuixTheme.textStyles.footnote1,
                                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                                 )
                             } else {
                                 LazyRow(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth().overScrollHorizontal(),
+                                    overscrollEffect = null,
+                                    contentPadding = PaddingValues(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     items(enabledEngines, key = { it.id }) { engine ->
-                                        Column(
-                                            modifier = Modifier
-                                                .width(56.dp)
-                                                .squircleClip(14.dp)
-                                                .squircleBackground(MiuixTheme.colorScheme.surfaceContainerHigh, 14.dp)
-                                                .clickable { onEditEngine(engine) }
-                                                .padding(vertical = 8.dp, horizontal = 4.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        PreviewItem(
+                                            label = engine.name,
+                                            onClickLabel = stringResource(R.string.editor_engine_edit),
+                                            onClick = { onEditEngine(engine) },
                                         ) {
-                                            AppIconView(
-                                                packageName = "",
-                                                fallbackLetter = engine.shortLabel.ifBlank { engine.name },
-                                                customIconPath = engine.customIconPath,
-                                                size = 30.dp,
-                                            )
-                                            Spacer(Modifier.height(5.dp))
-                                            Text(
-                                                text = engine.name,
-                                                style = MiuixTheme.textStyles.footnote2,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                            EngineIcon(engine)
                                         }
                                     }
                                 }
@@ -404,67 +379,33 @@ fun ShortcutsScreen(
                             ) { engine, _, dragHandle ->
                                 val isPinned = engine.id in pinnedEngineSet
                                 val usageCount = settings.engineUsageCounts[engine.id] ?: 0
-                                val subtitleText = remember(engine.tag, engine.urlTemplate, isPinned, usageCount) {
-                                    val target = formatCompactTarget(engine.urlTemplate)
-                                    buildString {
-                                        if (isPinned) append("已置顶 · ")
-                                        else if (usageCount > 0) append("常用 $usageCount 次 · ")
-                                        if (engine.tag.isNotBlank()) append("-${engine.tag} · ")
-                                        append(target)
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable(enabled = !isReorderingEngines) { onEditEngine(engine) }
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                val target = remember(engine.urlTemplate) { formatCompactTarget(engine.urlTemplate) }
+                                val subtitle = listOfNotNull(
+                                    usageLabel(isPinned, usageCount),
+                                    engine.tag.takeIf { it.isNotBlank() }?.let { "-$it" },
+                                    target,
+                                ).joinToString(" · ")
+                                ManagedRow(
+                                    name = engine.name,
+                                    summary = subtitle,
+                                    icon = { EngineIcon(engine) },
+                                    onClick = { onEditEngine(engine) },
+                                    onClickLabel = stringResource(R.string.editor_engine_edit),
+                                    dragHandle = if (isReorderingEngines) dragHandle else null,
                                 ) {
-                                    AppIconView(
-                                        packageName = "",
-                                        fallbackLetter = engine.shortLabel.ifBlank { engine.name },
-                                        customIconPath = engine.customIconPath,
-                                        size = 36.dp,
+                                    val switchLabel = stringResource(R.string.page_engine_enable, engine.name)
+                                    Switch(
+                                        checked = engine.enabled,
+                                        onCheckedChange = { onToggleEngine(engine, it) },
+                                        modifier = Modifier.align(Alignment.CenterVertically).semantics { contentDescription = switchLabel },
                                     )
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = engine.name,
-                                            style = MiuixTheme.textStyles.body1,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = subtitleText,
-                                            style = MiuixTheme.textStyles.footnote2,
-                                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(4.dp))
-                                    if (isReorderingEngines) {
-                                        dragHandle()
-                                    } else {
-                                        PinActionButton(
-                                            isPinned = isPinned,
-                                            onClick = { onTogglePinEngine(engine.id) },
-                                        )
-                                        IconButton(onClick = { onAddEngineToWheel(engine) }) {
-                                            EvoSymbolIcon(
-                                                symbol = MiuixIcons.Symbol.Add,
-                                                contentDescription = "加入轮盘",
-                                                tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                                size = EvoIcons.SizeRow,
-                                            )
-                                        }
-                                        Spacer(Modifier.width(4.dp))
-                                        Switch(
-                                            checked = engine.enabled,
-                                            onCheckedChange = { onToggleEngine(engine, it) },
-                                        )
-                                    }
+                                    ItemActions(
+                                        backdrop = backdrop,
+                                        name = engine.name,
+                                        isPinned = isPinned,
+                                        onTogglePin = { onTogglePinEngine(engine.id) },
+                                        onAddToWheel = { onAddEngineToWheel(engine) },
+                                    )
                                 }
                             }
                         }
@@ -472,14 +413,13 @@ fun ShortcutsScreen(
                 }
             }
 
-            // === 3. APP SHORTCUTS (ALWAYS VISIBLE BELOW ENGINES) ===
             item(key = "shortcuts_header", contentType = "section_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    SmallTitle(text = "应用捷径 (${availableShortcuts.size})")
+                    ListTitle(stringResource(R.string.page_shortcut_count, filteredShortcuts.size))
                     Row(
                         modifier = Modifier.padding(end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -490,7 +430,7 @@ fun ShortcutsScreen(
                         ) {
                             EvoSymbolIcon(
                                 symbol = MiuixIcons.Symbol.Refresh,
-                                contentDescription = "扫描长按捷径",
+                                contentDescription = stringResource(if (isScanningShortcuts) R.string.page_scanning else R.string.settings_shortcut_scan_title),
                                 tint = if (isScanningShortcuts) MiuixTheme.colorScheme.disabledOnSurface else MiuixTheme.colorScheme.onSurfaceVariantActions,
                                 size = EvoIcons.SizeRow,
                             )
@@ -498,7 +438,7 @@ fun ShortcutsScreen(
                         IconButton(onClick = onRestoreShortcuts) {
                             EvoSymbolIcon(
                                 symbol = MiuixIcons.Symbol.Reset,
-                                contentDescription = "恢复预置",
+                                contentDescription = stringResource(R.string.page_restore_shortcuts),
                                 tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                                 size = EvoIcons.SizeRow,
                             )
@@ -506,7 +446,7 @@ fun ShortcutsScreen(
                         IconButton(onClick = onOpenShortcutCreator) {
                             EvoSymbolIcon(
                                 symbol = MiuixIcons.Symbol.Add,
-                                contentDescription = "新增捷径",
+                                contentDescription = stringResource(R.string.page_add_shortcut),
                                 tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                                 size = EvoIcons.SizeRow,
                             )
@@ -518,7 +458,7 @@ fun ShortcutsScreen(
             item(key = "shortcuts_search_bar", contentType = "search_input") {
                 TextField(
                     state = shortcutSearchState,
-                    label = "搜索捷径",
+                    label = stringResource(R.string.page_shortcut_search),
                     useLabelAsPlaceholder = true,
                     lineLimits = TextFieldLineLimits.SingleLine,
                     cornerRadius = 16.dp,
@@ -539,7 +479,7 @@ fun ShortcutsScreen(
                             ) {
                                 EvoSymbolIcon(
                                     symbol = MiuixIcons.Symbol.Clear,
-                                    contentDescription = "清除",
+                                    contentDescription = stringResource(R.string.editor_clear_filter),
                                     tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                                     size = EvoIcons.SizeRow,
                                 )
@@ -561,12 +501,12 @@ fun ShortcutsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            SmallTitle(text = "已置顶 (${pinnedShortcuts.size})")
+                            ListTitle(stringResource(R.string.editor_pinned_apps, pinnedShortcuts.size))
                             if (pinnedShortcuts.size > 1) {
                                 ReorderModeTogglePill(
                                     isReordering = isReorderingPinnedShortcuts,
                                     onToggle = { isReorderingPinnedShortcuts = !isReorderingPinnedShortcuts },
-                                    modifier = Modifier.padding(end = 16.dp),
+                                    modifier = Modifier.padding(end = 12.dp),
                                 )
                             }
                         }
@@ -583,6 +523,7 @@ fun ShortcutsScreen(
                                 modifier = Modifier.padding(vertical = 4.dp),
                             ) { shortcut, _, dragHandle ->
                                 ShortcutRowContent(
+                                    backdrop = backdrop,
                                     shortcut = shortcut,
                                     isPinned = true,
                                     isFrozen = !shortcut.isShellShortcut && repo.isAppFrozenCached(shortcut.packageName),
@@ -604,7 +545,7 @@ fun ShortcutsScreen(
                     item(key = "shortcuts_empty", contentType = "card") {
                         Card(modifier = cardModifier) {
                             Text(
-                                text = "暂无可用应用捷径",
+                                text = stringResource(R.string.page_no_shortcuts),
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 modifier = Modifier.padding(16.dp),
@@ -614,7 +555,10 @@ fun ShortcutsScreen(
                 } else if (unpinnedShortcuts.isNotEmpty()) {
                     if (pinnedShortcuts.isNotEmpty()) {
                         item(key = "all_shortcuts_header", contentType = "section_header") {
-                            SmallTitle(text = "全部捷径 (${unpinnedShortcuts.size})")
+                            SmallTitle(
+                                text = stringResource(R.string.page_other_shortcuts, unpinnedShortcuts.size),
+                                modifier = Modifier.semantics { heading() },
+                            )
                         }
                     }
                     itemsIndexed(
@@ -627,6 +571,7 @@ fun ShortcutsScreen(
                             totalCount = unpinnedShortcuts.size,
                         ) {
                             ShortcutRowContent(
+                                backdrop = backdrop,
                                 shortcut = shortcut,
                                 isPinned = false,
                                 isFrozen = !shortcut.isShellShortcut && repo.isAppFrozenCached(shortcut.packageName),
@@ -646,7 +591,7 @@ fun ShortcutsScreen(
                     item(key = "shortcuts_search_empty", contentType = "card") {
                         Card(modifier = cardModifier) {
                             Text(
-                                text = "暂无匹配捷径",
+                                text = stringResource(R.string.editor_wheel_no_shortcuts),
                                 style = MiuixTheme.textStyles.body2,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 modifier = Modifier.padding(16.dp),
@@ -664,6 +609,7 @@ fun ShortcutsScreen(
                             totalCount = filteredShortcuts.size,
                         ) {
                             ShortcutRowContent(
+                                backdrop = backdrop,
                                 shortcut = shortcut,
                                 isPinned = shortcut.id in pinnedShortcutSet,
                                 isFrozen = !shortcut.isShellShortcut && repo.isAppFrozenCached(shortcut.packageName),
@@ -685,6 +631,7 @@ fun ShortcutsScreen(
 
 @Composable
 private fun ShortcutRowContent(
+    backdrop: Backdrop?,
     shortcut: AppShortcutItem,
     isPinned: Boolean,
     isFrozen: Boolean,
@@ -697,85 +644,179 @@ private fun ShortcutRowContent(
     onAddToWheel: () -> Unit,
     onEdit: () -> Unit,
 ) {
-    val subtitleText = remember(shortcut.category, shortcut.type, isPinned, isFrozen, isAvailable, usageCount) {
-        buildString {
-            if (isPinned) append("已置顶 · ")
-            append(shortcut.category)
-            if (shortcut.isShellShortcut) append(" · Shell 命令")
-            if (!isPinned && usageCount > 0) append(" · 常用 $usageCount 次")
-            if (!isAvailable) append(" · 应用未安装")
-            else if (isFrozen) append(" · 已冻结")
-        }
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = !isReordering, onClick = onLaunch)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(contentAlignment = Alignment.BottomEnd) {
+    val subtitle = listOfNotNull(
+        when {
+            !isAvailable -> stringResource(R.string.page_not_installed)
+            isFrozen -> stringResource(R.string.page_frozen)
+            else -> null
+        },
+        if (shortcut.isShellShortcut) stringResource(R.string.editor_shortcut_shell) else null,
+        usageLabel(isPinned, usageCount),
+        shortcut.category.takeIf { it.isNotBlank() },
+    ).joinToString(" · ")
+    ManagedRow(
+        name = shortcut.name,
+        summary = subtitle,
+        icon = {
             ShortcutIconView(
                 shortcut = shortcut,
-                size = 38.dp,
+                size = 40.dp,
                 modifier = if (isFrozen) Modifier.alpha(0.56f) else Modifier,
             )
-            if (isFrozen) {
-                Box(
-                    modifier = Modifier
-                        .size(15.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xD91E293B)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    EvoSymbolIcon(
-                        symbol = MiuixIcons.Symbol.FreezePanes,
-                        contentDescription = "已冻结",
-                        tint = EvoIcons.FrozenBadgeTint,
-                        size = EvoIcons.SizeMicro,
-                        weight = EvoIcons.BadgeWeight,
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
+        },
+        onClick = onLaunch,
+        onClickLabel = stringResource(R.string.page_launch_shortcut),
+        dragHandle = if (isReordering) dragHandle else null,
+    ) {
+        ItemActions(
+            backdrop = backdrop,
+            name = shortcut.name,
+            isPinned = isPinned,
+            onTogglePin = onTogglePin,
+            onAddToWheel = onAddToWheel,
+            onEdit = onEdit,
+        )
+    }
+}
+
+@Composable
+private fun RowScope.ListTitle(text: String) {
+    SmallTitle(
+        text = text,
+        modifier = Modifier.weight(1f).semantics { heading() },
+        insideMargin = PaddingValues(start = 28.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun PreviewItem(label: String, onClickLabel: String, onClick: () -> Unit, icon: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .widthIn(min = 60.dp, max = 120.dp)
+            .squircleClip(12.dp)
+            .clickable(role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        icon()
+        Text(
+            text = label,
+            style = MiuixTheme.textStyles.footnote1,
+            color = MiuixTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun EngineIcon(engine: SearchEngine) {
+    AppIconView(
+        packageName = "",
+        fallbackLetter = engine.shortLabel.ifBlank { engine.name },
+        customIconPath = engine.customIconPath,
+        size = 40.dp,
+    )
+}
+
+@Composable
+private fun usageLabel(isPinned: Boolean, usageCount: Int): String? = when {
+    isPinned -> stringResource(R.string.page_pinned)
+    usageCount > 0 -> stringResource(R.string.page_usage_count, usageCount)
+    else -> null
+}
+
+@Composable
+private fun ManagedRow(
+    name: String,
+    summary: String,
+    icon: @Composable () -> Unit,
+    onClick: () -> Unit,
+    onClickLabel: String,
+    dragHandle: (@Composable () -> Unit)?,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    BasicComponent(
+        startAction = icon,
+        endActions = { if (dragHandle != null) dragHandle() else actions() },
+        insideMargin = PaddingValues(start = 16.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
+        onClick = if (dragHandle == null) onClick else null,
+        role = Role.Button,
+        onClickLabel = onClickLabel,
+    ) {
+        Text(
+            text = name,
+            style = MiuixTheme.textStyles.body1,
+            fontWeight = FontWeight.Medium,
+            maxLines = if (dragHandle == null) 2 else 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (summary.isNotBlank()) {
             Text(
-                text = shortcut.name,
-                style = MiuixTheme.textStyles.body1,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitleText,
-                style = MiuixTheme.textStyles.footnote2,
+                text = summary,
+                style = MiuixTheme.textStyles.footnote1,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                maxLines = 1,
+                maxLines = if (dragHandle == null) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.width(4.dp))
-        if (isReordering && dragHandle != null) {
-            dragHandle()
-        } else {
-            PinActionButton(isPinned = isPinned, onClick = onTogglePin)
-            IconButton(onClick = onAddToWheel) {
-                EvoSymbolIcon(
-                    symbol = MiuixIcons.Symbol.Add,
-                    contentDescription = "加入轮盘",
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                    size = EvoIcons.SizeRow,
-                )
-            }
-            IconButton(onClick = onEdit) {
-                EvoSymbolIcon(
-                    symbol = MiuixIcons.Symbol.Edit,
-                    contentDescription = "编辑",
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                    size = EvoIcons.SizeRow,
-                )
-            }
+    }
+}
+
+@Composable
+private fun ItemActions(
+    backdrop: Backdrop?,
+    name: String,
+    isPinned: Boolean,
+    onTogglePin: () -> Unit,
+    onAddToWheel: () -> Unit,
+    onEdit: (() -> Unit)? = null,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val mounted = remember { mutableStateOf(false) }
+    var bounds by remember { mutableStateOf(Rect.Zero) }
+    IconButton(
+        onClick = {
+            mounted.value = true
+            expanded = true
+        },
+        modifier = Modifier.onGloballyPositioned { bounds = it.boundsInWindow() },
+    ) {
+        EvoSymbolIcon(
+            symbol = MiuixIcons.Symbol.More,
+            contentDescription = stringResource(R.string.page_more_actions, name),
+            tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+            size = EvoIcons.SizeAction,
+        )
+    }
+    if (!mounted.value) return
+    val items = listOfNotNull(
+        if (onEdit != null) DropdownItem(text = stringResource(R.string.editor_shortcut_edit), onClick = onEdit) else null,
+        DropdownItem(
+            text = stringResource(if (isPinned) R.string.editor_app_unpin else R.string.editor_app_pin),
+            onClick = onTogglePin,
+        ),
+        DropdownItem(text = stringResource(R.string.app_add_wheel), onClick = onAddToWheel),
+    )
+    // Keep the anchor in the list, but draw the menu in the root host outside the page recording.
+    PopupLayout(
+        visible = mounted,
+        enableWindowDim = false,
+        enableBackHandler = false,
+        enterTransition = EnterTransition.None,
+        exitTransition = ExitTransition.None,
+        enableTouchBlocking = expanded,
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            GlassDropdownPopup(
+                entry = DropdownEntry(items),
+                show = expanded,
+                onDismissRequest = { expanded = false },
+                onDismissFinished = { if (!expanded) mounted.value = false },
+                anchorBounds = bounds,
+                backdrop = backdrop,
+            )
         }
     }
 }

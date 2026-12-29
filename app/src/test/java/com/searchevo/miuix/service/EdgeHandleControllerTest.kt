@@ -1,7 +1,6 @@
 package com.searchevo.miuix.service
 
 import android.graphics.Rect
-import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -136,6 +135,26 @@ class EdgeHandleControllerTest {
         upright.touch(MotionEvent.ACTION_UP, 160, 640)
         assertNull(wheel)
         assertNull(shadowOf(app).nextStartedActivity)
+    }
+
+    @Test
+    fun `swiping to the twelfth corner or side entry executes only that entry on release`() {
+        val full = List(12) { index ->
+            slots.first().copy(id = "$index", action = if (index == 11) EdgeTriggerAction.MAIN_APP else EdgeTriggerAction.NONE)
+        }
+        controller.applyConfig(config, full)
+        val corner = CornerWheelLayout(400, 800, 12, 1f, 156f, 54f)
+        val side = SideWheelLayout(400, 800, 10f, 400f, true, 12, 1f, 156f, 78f, 54f)
+        for ((y, orb) in listOf(795 to corner.left.last(), 400 to side.orbs.last())) {
+            val target = handleAt(5, y)
+            target.touch(MotionEvent.ACTION_DOWN, 5, y)
+            target.touch(MotionEvent.ACTION_MOVE, orb.cx.toInt(), orb.cy.toInt())
+            assertEquals(11, wheel?.selectedIndex)
+            assertNull(shadowOf(app).nextStartedActivity)
+            target.touch(MotionEvent.ACTION_UP, orb.cx.toInt(), orb.cy.toInt())
+            assertEquals(MainActivity::class.java.name, shadowOf(app).nextStartedActivity?.component?.className)
+            assertNull(wheel)
+        }
     }
 
     @Test

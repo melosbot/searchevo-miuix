@@ -21,6 +21,10 @@
 
 [生成脚本](tools/generate_jieba_dict.py)校验源文件 SHA-256，按词频降序稳定排序，同频保留上游顺序，取前 60,000 行，按 UTF-8、LF 写回。生成结果 SHA-256 为 `cb2d5495aa6a37872011b3f2e9141ed8566b6e2d8fda991c437cd77737e9f8d3`。
 
+### 拼音字词表
+
+`app/src/main/resources/searchevo/pinyin.txt` 提取自 [pypinyin 0.56.0](https://pypi.org/project/pypinyin/0.56.0/) 的单字和词组数据，Copyright (c) 2016 mozillazg, 闲耘，适用 [MIT 许可](app/src/main/assets/licenses/pypinyin.txt)。[生成脚本](tools/generate_pinyin_dict.py) 校验上游 wheel 的 SHA-256，去除声调，按默认拼音合并单字，保留与逐字读音不同的词组。应用仅离线读取字词表，不依赖 Python 运行时。
+
 ### Lucide Icons
 
 `app/src/main/assets/lucide_icons.tsv` 转换自 [lucide-icons/lucide](https://github.com/lucide-icons/lucide/tree/1.92.0) `1.92.0` 的全部 2,197 个官方 SVG 图标路径与元数据，Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2026 as part of Feather (MIT), all other copyright (c) for Lucide are held by Lucide Contributors 2026，适用 ISC 许可。

@@ -22,7 +22,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,7 +47,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
@@ -54,15 +55,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
@@ -76,27 +76,22 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
 import com.searchevo.miuix.data.AppShortcutItem
 import com.searchevo.miuix.data.ContactItem
 import com.searchevo.miuix.data.CopyDirectMatch
 import com.searchevo.miuix.data.EngineTags
-import com.searchevo.miuix.data.FloatingGlassStyle
+import com.searchevo.miuix.data.InstalledApp
 import com.searchevo.miuix.data.ItemDisplayMode
 import com.searchevo.miuix.data.LocalFileItem
-import com.searchevo.miuix.data.OverlayBackgroundBlurMode
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.SearchSectionType
 import com.searchevo.miuix.data.ShortcutLaunchResult
@@ -106,26 +101,27 @@ import com.searchevo.miuix.data.SuggestionSourceOption
 import com.searchevo.miuix.data.SystemSettingItem
 import com.searchevo.miuix.data.orderedEnabledSearchSections
 import com.searchevo.miuix.data.sortedEngines
-import com.searchevo.miuix.data.toFloatingGlassStyle
 import com.searchevo.miuix.ui.shortcutLaunchFailureMessage
 import com.searchevo.miuix.ui.HyperGlassHelper
+import com.searchevo.miuix.ui.SearchAppMenu
+import com.searchevo.miuix.ui.SearchAppMenuState
+import com.searchevo.miuix.ui.behindModal
+import com.searchevo.miuix.ui.recordScene
 import com.searchevo.miuix.ui.SearchEvoViewModel
 import com.searchevo.miuix.ui.SearchUiState
 import com.searchevo.miuix.ui.components.AppIconView
 import com.searchevo.miuix.ui.components.ShortcutIconView
 import com.searchevo.miuix.ui.components.BrowserEntryResultRow
+import com.searchevo.miuix.ui.components.ClipboardHintActions
 import com.searchevo.miuix.ui.components.ContactResultRow
+import com.searchevo.miuix.ui.components.EngineItemChip
 import com.searchevo.miuix.ui.components.EngineTagHintsRow
 import com.searchevo.miuix.ui.components.EvoIcons
 import com.searchevo.miuix.ui.components.EvoInsertArrowIcon
 import com.searchevo.miuix.ui.components.EvoSymbolIcon
-import com.searchevo.miuix.ui.components.FloatingGlassSurface
-import com.searchevo.miuix.ui.components.FloatingInnerCard
+import com.searchevo.miuix.ui.components.FloatingOverlayScene
+import com.searchevo.miuix.ui.components.FloatingResultPanel
 import com.searchevo.miuix.ui.components.LocalFileResultRow
-import com.searchevo.miuix.ui.components.LocalOverlayGlassEnv
-import com.searchevo.miuix.ui.components.OverlaySurfaceTier
-import com.searchevo.miuix.ui.components.ProgressiveBackdropBlurLayer
-import com.searchevo.miuix.ui.components.ProvideOverlayGlassEnv
 import com.searchevo.miuix.ui.components.SystemSettingResultRow
 import com.searchevo.miuix.ui.components.TaggedEngineResultRow
 import com.searchevo.miuix.ui.components.disableOverlayWindowTransition
@@ -134,14 +130,23 @@ import com.searchevo.miuix.ui.theme.SearchEvoTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.SnackbarHost
+import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.glass.GlassCard
+import top.yukonga.miuix.kmp.glass.GlassFloatingToolbar
+import top.yukonga.miuix.kmp.squircle.squircleClip
+import top.yukonga.miuix.kmp.utils.overScrollHorizontal
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassMotion
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Clear
 import top.yukonga.miuix.kmp.icon.symbol.Copy
-import top.yukonga.miuix.kmp.icon.symbol.Cut
 import top.yukonga.miuix.kmp.icon.symbol.FreezePanes
 import top.yukonga.miuix.kmp.icon.symbol.Link
 import top.yukonga.miuix.kmp.icon.symbol.OpenWithOtherApp
@@ -152,14 +157,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
-/**
- * Pure MIUIX Unified Floating Panel Quick Search Overlay:
- * - Background: Clear live backdrop with a subtle top-to-bottom gradient scrim (no heavy full-screen blur).
- * - Container 1 (Unified Result Panel): Single 24.dp MIUIX `textureBlur` + `edgeStroke` floating container
- *   housing clean, title-free inner cards (`16.dp`) and an integrated bottom engine bar — zero inter-card gaps.
- * - Container 2 (Hero Search Pill): Genuine MIUIX `glassPanel` liquid glass capsule as the sole focal anchor.
- * - Full `statusBarsPadding()` clearance + horizontal fading edge on scrollable shortcut chips.
- */
+/** Floating search: a results panel with a fixed engine row, above the search toolbar. */
 class OverlaySearchActivity : ComponentActivity() {
 
     private val viewModel: SearchEvoViewModel by viewModels()
@@ -181,20 +179,19 @@ class OverlaySearchActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         val tpl = intent?.getStringExtra(EXTRA_CLIPBOARD_SEARCH_TEMPLATE)?.trim().orEmpty()
+        // Change the initial IME state without overriding the manifest's resize policy.
+        val flags = window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE.inv()
         if (tpl.isNotEmpty()) {
             clipboardTrampolineTemplate.value = tpl
             clipboardTrampolineName = intent?.getStringExtra(EXTRA_CLIPBOARD_SEARCH_NAME)?.trim().orEmpty().ifBlank { "搜索" }
             clipboardDispatched.set(false)
             backdropBitmapState.value = null
-            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+            window.setSoftInputMode(flags or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         } else {
             clipboardTrampolineTemplate.value = null
             clipboardDispatched.set(false)
             backdropBitmapState.value = HyperGlassHelper.consumePendingOverlayScreenshot()
-            window.setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
-            )
+            window.setSoftInputMode(flags or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         }
     }
 
@@ -218,10 +215,7 @@ class OverlaySearchActivity : ComponentActivity() {
         super.onResume()
         if (clipboardTrampolineTemplate.value == null) {
             viewModel.refreshAppUsage()
-            window.decorView.post {
-                viewModel.refreshClipboard()
-                WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.ime())
-            }
+            window.decorView.post { viewModel.refreshClipboard() }
         }
     }
 
@@ -231,10 +225,7 @@ class OverlaySearchActivity : ComponentActivity() {
             if (clipboardTrampolineTemplate.value != null) {
                 window.decorView.post { dispatchPendingClipboardSearch() }
             } else {
-                window.decorView.post {
-                    viewModel.refreshClipboard()
-                    WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.ime())
-                }
+                window.decorView.post { viewModel.refreshClipboard() }
             }
         }
     }
@@ -249,12 +240,6 @@ class OverlaySearchActivity : ComponentActivity() {
             val pendingClipTemplate = clipboardTrampolineTemplate.value
             if (pendingClipTemplate != null) {
                 LaunchedEffect(pendingClipTemplate) {
-                    HyperGlassHelper.applyLiquidGlassWindowBlur(
-                        window = window,
-                        enableGlassBlur = false,
-                        bgBlurMode = OverlayBackgroundBlurMode.NONE,
-                        hasLiveBackdropBitmap = false,
-                    )
                     delay(650)
                     dispatchPendingClipboardSearch()
                 }
@@ -264,28 +249,7 @@ class OverlaySearchActivity : ComponentActivity() {
 
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val state by viewModel.searchState.collectAsStateWithLifecycle()
-            val bgBitmap = backdropBitmapState.value
-            val density = LocalDensity.current
-            val blurRadiusPx = remember(settings.overlayBlurRadiusDp, density) {
-                with(density) { settings.overlayBlurRadiusDp.coerceIn(10, 80).dp.toPx().toInt() }
-            }
-
-            LaunchedEffect(
-                settings.overlayBgBlurMode,
-                settings.enableGlassBlur,
-                blurRadiusPx,
-                settings.overlayBlurPreset,
-                bgBitmap,
-            ) {
-                HyperGlassHelper.applyLiquidGlassWindowBlur(
-                    window = window,
-                    enableGlassBlur = settings.enableGlassBlur,
-                    bgBlurMode = settings.overlayBgBlurMode,
-                    blurRadiusPx = blurRadiusPx,
-                    preset = settings.overlayBlurPreset,
-                    hasLiveBackdropBitmap = bgBitmap != null,
-                )
-            }
+            val bgBitmap = backdropBitmapState.value.takeIf { settings.enableGlassBlur }
 
             SearchEvoTheme(themeMode = settings.themeMode) {
                 val prioritizedEngines = remember(
@@ -303,12 +267,28 @@ class OverlaySearchActivity : ComponentActivity() {
                 ) {
                     settings.orderedEnabledSearchSections()
                 }
+                val menu = remember { SearchAppMenuState() }
+                val notices = remember { SnackbarHostState() }
+                val scope = rememberCoroutineScope()
                 OverlayQuickSearchPanel(
                     state = state,
+                    notices = notices,
+                    menu = menu,
+                    appMenu = { backdrop, launchShortcut ->
+                        SearchAppMenu(
+                            menu = menu,
+                            viewModel = viewModel,
+                            searchState = state,
+                            settings = settings,
+                            backdrop = backdrop,
+                            onLaunchShortcut = launchShortcut,
+                            onShowNotice = { message -> scope.launch { notices.showSnackbar(message) } },
+                            onExternalLaunch = ::finish,
+                        )
+                    },
                     queryField = viewModel.queryField,
                     bgBitmap = bgBitmap,
                     searchHistory = settings.searchHistory,
-                    glassStyle = settings.toFloatingGlassStyle(),
                     orderedSections = orderedSections,
                     enableClipboardHint = settings.enableClipboardHint,
                     engineDisplayMode = settings.engineDisplayMode,
@@ -376,7 +356,10 @@ class OverlaySearchActivity : ComponentActivity() {
                             }
                         }
                     },
-                    onOpenUrl = { url -> finishOnOpen(viewModel.repository.openUrl(url, settings.useCustomTabs), "无法打开网址") },
+                    onOpenUrl = { url ->
+                        if (viewModel.repository.openUrl(url, settings.useCustomTabs)) finish()
+                        else scope.launch { notices.showSnackbar(getString(R.string.open_url_failed)) }
+                    },
                     onLaunchCopyDirect = { match -> finishOnOpen(viewModel.launchCopyDirect(match), "无法打开「${match.appName}」") },
                     onSearchEngine = { engine, query ->
                         lifecycleScope.launch {
@@ -441,12 +424,6 @@ class OverlaySearchActivity : ComponentActivity() {
         super.onStop()
         if (!isChangingConfigurations) {
             backdropBitmapState.value = null
-            HyperGlassHelper.applyLiquidGlassWindowBlur(
-                window = window,
-                enableGlassBlur = false,
-                bgBlurMode = OverlayBackgroundBlurMode.NONE,
-                hasLiveBackdropBitmap = false,
-            )
             if (!isFinishing) {
                 finish()
             }
@@ -465,7 +442,6 @@ private fun OverlayQuickSearchPanel(
     queryField: TextFieldState,
     bgBitmap: Bitmap?,
     searchHistory: List<String>,
-    glassStyle: FloatingGlassStyle,
     orderedSections: List<SearchSectionType>,
     enableClipboardHint: Boolean,
     engineDisplayMode: ItemDisplayMode,
@@ -474,6 +450,9 @@ private fun OverlayQuickSearchPanel(
     enterOpensFirstResult: Boolean,
     onQueryChange: (String) -> Unit,
     onLaunchApp: (String) -> Unit,
+    menu: SearchAppMenuState,
+    notices: SnackbarHostState,
+    appMenu: @Composable (Backdrop?, (AppShortcutItem) -> Unit) -> Unit,
     onLaunchShortcut: (AppShortcutItem) -> Unit,
     onOpenUrl: (String) -> Unit,
     onLaunchCopyDirect: (CopyDirectMatch) -> Unit,
@@ -497,20 +476,13 @@ private fun OverlayQuickSearchPanel(
     val taggedEngine = state.taggedEngine
     val tagHints = remember(state.query, engines) { EngineTags.suggest(state.query, engines) }
 
-    LaunchedEffect(Unit) {
-        visible = true
-        runCatching { focusRequester.requestFocus() }
-        keyboardController?.show()
-    }
-
-    LaunchedEffect(windowInfo.isWindowFocused) {
-        if (windowInfo.isWindowFocused) {
-            runCatching { focusRequester.requestFocus() }
-            keyboardController?.show()
-            delay(80)
-            runCatching { focusRequester.requestFocus() }
-            keyboardController?.show()
-        }
+    val onLongPressApp = menu::open
+    LaunchedEffect(Unit) { visible = true }
+    // Wait for the field inside AnimatedVisibility, and never steal focus back from the sheet.
+    LaunchedEffect(windowInfo.isWindowFocused, visible) {
+        if (!visible || !windowInfo.isWindowFocused) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
+        if (menu.selected == null && focusRequester.requestFocus()) keyboardController?.show()
     }
 
     LaunchedEffect(state.query, taggedEngine, state.isUrlQuery, suggestionSource) {
@@ -523,13 +495,8 @@ private fun OverlayQuickSearchPanel(
         webSuggestions = SuggestionFetcher.fetch(q, suggestionSource, limit = 5)
     }
 
-    val backdrop = rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface)
-    val hasLiveBackdrop = bgBitmap != null
-    val effectiveBgBlurMode = if (glassStyle.enableGlassBlur) glassStyle.bgBlurMode else OverlayBackgroundBlurMode.NONE
-
-    var rootHeightPx by remember { mutableIntStateOf(0) }
-    val contentTopPxState = remember { mutableFloatStateOf(-1f) }
     val listState = rememberLazyListState()
+    LaunchedEffect(state.query) { listState.requestScrollToItem(0) }
     val listCanScrollForward by remember { derivedStateOf { listState.canScrollForward } }
     val topFadeStrength by animateFloatAsState(
         targetValue = if (listCanScrollForward) 1f else 0f,
@@ -537,21 +504,15 @@ private fun OverlayQuickSearchPanel(
         label = "topEdgeFade",
     )
 
-    // Native Miuix-aligned ink & inner card tokens
-    val fgPrimary = if (isDark) Color(0xFFF5F7FA) else Color(0xFF14171F)
-    val fgSecondary = if (isDark) Color.White.copy(alpha = 0.66f) else Color(0xFF565E70)
-    val fgHint = if (isDark) Color.White.copy(alpha = 0.48f) else Color(0xFF7B8396)
-    val fgAccent = MiuixTheme.colorScheme.primary
-    val fgChipBg = if (isDark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.055f)
+    val colors = MiuixTheme.colorScheme
+    val fgPrimary = colors.onSurface
+    val fgSecondary = colors.onSurfaceVariantSummary
+    val fgHint = colors.onSurfaceVariantActions
+    val fgAccent = colors.primary
+    val fgChipBg = colors.onSurface.copy(alpha = if (isDark) 0.11f else 0.055f)
+    val footerDividerColor = colors.onSurface.copy(alpha = 0.07f)
+    val footerTintBg = colors.surfaceContainer.copy(alpha = 0.34f)
 
-    // Inner card tokens inside the unified panel (quiet tonal layering, no outer glare)
-    val innerCardBg = if (isDark) Color.White.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.84f)
-    val innerCardBorder = if (isDark) Color.White.copy(alpha = 0.055f) else Color.Black.copy(alpha = 0.035f)
-    val footerDividerColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
-    val footerTintBg = if (isDark) Color.Black.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.34f)
-
-    val panelCorner = 22.dp
-    val panelShape = RoundedCornerShape(panelCorner)
     val hasQuery = state.query.isNotBlank()
     val defaultEngine = enabledEngines.firstOrNull()
     val combinedSuggestions = if (hasQuery && taggedEngine == null && tagHints.isEmpty() && !state.isUrlQuery) {
@@ -561,7 +522,7 @@ private fun OverlayQuickSearchPanel(
         emptyList()
     }
 
-    val sectionHasQueryMatches = hasQuery && orderedSections.any { sec ->
+    val firstMatch = if (!hasQuery) null else orderedSections.firstOrNull { sec ->
         when (sec) {
             SearchSectionType.APPS -> state.apps.isNotEmpty()
             SearchSectionType.SHORTCUTS -> state.shortcuts.isNotEmpty()
@@ -572,15 +533,21 @@ private fun OverlayQuickSearchPanel(
             SearchSectionType.FILES -> state.localFiles.isNotEmpty()
         }
     }
-    val hasIdleClip = !hasQuery && enableClipboardHint && state.clipboardText.isNotBlank()
+    // Index 0 is next to the fixed engine bar. Don't let LazyColumn anchor on the previous
+    // section's key when a higher-priority result arrives late. Respect manual scrolling.
+    val pinnedToEngines = !listState.canScrollBackward && !listState.isScrollInProgress
+    LaunchedEffect(firstMatch) {
+        if (firstMatch != null && pinnedToEngines) listState.requestScrollToItem(0)
+    }
+    val idleClip = state.clipboard?.takeIf { !hasQuery && enableClipboardHint }
     val hasIdleApps = !hasQuery && SearchSectionType.APPS in orderedSections && state.apps.isNotEmpty()
     val hasListItems = (taggedEngine != null) ||
         tagHints.isNotEmpty() ||
         (state.calcResult != null) ||
         (state.isUrlQuery && hasQuery) ||
-        sectionHasQueryMatches ||
+        firstMatch != null ||
         combinedSuggestions.isNotEmpty() ||
-        hasIdleClip ||
+        idleClip != null ||
         hasIdleApps
 
     val submitQuery = {
@@ -594,55 +561,31 @@ private fun OverlayQuickSearchPanel(
         )
     }
 
-    ProvideOverlayGlassEnv(
-        style = glassStyle,
-        backdrop = backdrop,
-        hasLiveBackdrop = hasLiveBackdrop,
-    ) {
-        val env = LocalOverlayGlassEnv.current
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .onSizeChanged { rootHeightPx = it.height },
+    FloatingOverlayScene(enabled = bgBitmap != null) { backdrop ->
+        OverlayPanelHost(
+            modifier = Modifier.fillMaxSize(),
+            menuActive = menu.selected != null,
+            recordPanel = backdrop != null,
+            notices = notices,
+            menu = { page -> appMenu(page, onLaunchShortcut) },
         ) {
-            // === LAYER 0: LIVE SCREEN BACKDROP (KEPT SHARP UNLESS FULL_SCREEN BLUR EXPLICITLY CHOSEN) ===
             if (bgBitmap != null) {
                 val img = remember(bgBitmap) { bgBitmap.asImageBitmap() }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .layerBackdrop(backdrop),
+                        .recordScene(backdrop),
                 ) {
                     Image(
                         bitmap = img,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (effectiveBgBlurMode == OverlayBackgroundBlurMode.FULL_SCREEN) {
-                                    Modifier.blur((env.blurRadiusDp * 0.42f).dp)
-                                } else {
-                                    Modifier
-                                }
-                            ),
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
 
-            // === LAYER 0.5: OPTIONAL PROGRESSIVE BLUR ===
-            val activeBackdrop = env.backdrop
-            if (effectiveBgBlurMode == OverlayBackgroundBlurMode.PROGRESSIVE && rootHeightPx > 0 && activeBackdrop != null) {
-                ProgressiveBackdropBlurLayer(
-                    backdrop = activeBackdrop,
-                    rootHeightPx = rootHeightPx,
-                    blurRadiusDp = env.blurRadiusDp,
-                    isDark = isDark,
-                    contentTopPxState = contentTopPxState,
-                )
-            }
-
-            // === LAYER 1: SUBTLE GRADIENT SCRIM + TWO-CONTAINER MIUIX OVERLAY ===
+            // The scrim is outside the scene sampled by both surfaces.
             val scrimBrush = remember(isDark) {
                 Brush.verticalGradient(
                     0f to Color.Black.copy(alpha = if (isDark) 0.16f else 0.10f),
@@ -654,15 +597,11 @@ private fun OverlayQuickSearchPanel(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(scrimBrush)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss,
-                    )
+                    .pointerInput(onDismiss) { detectTapGestures { onDismiss() } }
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .imePadding()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 AnimatedVisibility(
@@ -673,34 +612,19 @@ private fun OverlayQuickSearchPanel(
                     ) + fadeIn(GlassMotion.fadeIn()),
                 ) {
                     Column(
-                        modifier = Modifier
-                            .widthIn(max = 620.dp)
-                            .fillMaxWidth()
-                            .onGloballyPositioned { coords ->
-                                if (effectiveBgBlurMode == OverlayBackgroundBlurMode.PROGRESSIVE) {
-                                    val y = coords.positionInRoot().y
-                                    if (kotlin.math.abs(y - contentTopPxState.floatValue) > 2f) {
-                                        contentTopPxState.floatValue = y
-                                    }
-                                }
-                            },
+                        modifier = Modifier.widthIn(max = 620.dp).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        // === CONTAINER 1: UNIFIED MIUIX FLOATING PANEL (ZERO INTER-CARD GAPS, CONSTANT 22dp CORNERS) ===
                         if (hasListItems || enabledEngines.isNotEmpty()) {
-                            FloatingGlassSurface(
-                                shape = panelShape,
-                                cornerRadiusDp = panelCorner,
-                                tier = OverlaySurfaceTier.UNIFIED_PANEL,
-                                modifier = Modifier.weight(1f, fill = false),
-                            ) {
+                            FloatingResultPanel(backdrop, Modifier.weight(1f, fill = false)) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
-                                    // Animate ONLY the results container above the engine bar so the engine footer stays stationary!
+                                    // Resize towards the top without moving the engine row.
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .weight(1f, fill = false)
                                             .animateContentSize(
+                                                alignment = Alignment.BottomCenter,
                                                 animationSpec = spring(
                                                     dampingRatio = Spring.DampingRatioNoBouncy,
                                                     stiffness = Spring.StiffnessMediumLow,
@@ -710,6 +634,7 @@ private fun OverlayQuickSearchPanel(
                                         if (hasListItems) {
                                             LazyColumn(
                                                 state = listState,
+                                                overscrollEffect = null,
                                                 contentPadding = PaddingValues(10.dp),
                                                 modifier = Modifier
                                                     .weight(1f, fill = false)
@@ -742,7 +667,7 @@ private fun OverlayQuickSearchPanel(
                                                 if (taggedEngine != null) {
                                                     item(key = "ov_tagged") {
                                                         val (engine, query) = taggedEngine
-                                                        FloatingInnerCard(innerCardBg, innerCardBorder) {
+                                                        GlassCard(Modifier.fillMaxWidth()) {
                                                             TaggedEngineResultRow(
                                                                 engine = engine,
                                                                 query = query,
@@ -761,10 +686,7 @@ private fun OverlayQuickSearchPanel(
                                                 // Instant Calculator
                                                 if (state.calcResult != null) {
                                                     item(key = "ov_calc") {
-                                                        FloatingInnerCard(
-                                                            bgColor = innerCardBg,
-                                                            borderColor = innerCardBorder,
-                                                        ) {
+                                                        GlassCard(Modifier.fillMaxWidth()) {
                                                             Row(
                                                                 modifier = Modifier
                                                                     .fillMaxWidth()
@@ -788,10 +710,7 @@ private fun OverlayQuickSearchPanel(
                                                 // Direct URL
                                                 if (state.isUrlQuery && hasQuery) {
                                                     item(key = "ov_url") {
-                                                        FloatingInnerCard(
-                                                            bgColor = innerCardBg,
-                                                            borderColor = innerCardBorder,
-                                                        ) {
+                                                        GlassCard(Modifier.fillMaxWidth()) {
                                                             Row(
                                                                 modifier = Modifier
                                                                     .fillMaxWidth()
@@ -827,10 +746,7 @@ private fun OverlayQuickSearchPanel(
                                                         when (section) {
                                                             SearchSectionType.APPS -> if (state.apps.isNotEmpty()) {
                                                                 item(key = "ov_apps") {
-                                                                    FloatingInnerCard(
-                                                                        bgColor = innerCardBg,
-                                                                        borderColor = innerCardBorder,
-                                                                    ) {
+                                                                    GlassCard(Modifier.fillMaxWidth()) {
                                                                         val appsToShow = state.apps.take(8)
                                                                         if (appsToShow.size <= 5) {
                                                                             Row(
@@ -840,14 +756,9 @@ private fun OverlayQuickSearchPanel(
                                                                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                                                             ) {
                                                                                 appsToShow.forEach { app ->
-                                                                                    GlassAppTile(
-                                                                                        packageName = app.packageName,
-                                                                                        label = app.label,
-                                                                                        isFrozen = app.isFrozen,
-                                                                                        labelColor = fgPrimary,
-                                                                                        onClick = { onLaunchApp(app.packageName) },
-                                                                                        modifier = Modifier.weight(1f),
-                                                                                    )
+                                                                                    key(app.packageName) {
+                                                                                        GlassAppTile(app, fgPrimary, onLaunchApp, onLongPressApp, Modifier.weight(1f))
+                                                                                    }
                                                                                 }
                                                                                 repeat(5 - appsToShow.size) {
                                                                                     Spacer(Modifier.weight(1f))
@@ -855,20 +766,15 @@ private fun OverlayQuickSearchPanel(
                                                                             }
                                                                         } else {
                                                                             LazyRow(
+                                                                                overscrollEffect = null,
                                                                                 modifier = Modifier
+                                                                                    .overScrollHorizontal()
                                                                                     .fillMaxWidth()
                                                                                     .padding(horizontal = 12.dp, vertical = 11.dp),
                                                                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                                                             ) {
                                                                                 items(appsToShow, key = { it.packageName }) { app ->
-                                                                                    GlassAppTile(
-                                                                                        packageName = app.packageName,
-                                                                                        label = app.label,
-                                                                                        isFrozen = app.isFrozen,
-                                                                                        labelColor = fgPrimary,
-                                                                                        onClick = { onLaunchApp(app.packageName) },
-                                                                                        modifier = Modifier.width(56.dp),
-                                                                                    )
+                                                                                    GlassAppTile(app, fgPrimary, onLaunchApp, onLongPressApp, Modifier.width(56.dp))
                                                                                 }
                                                                             }
                                                                         }
@@ -878,7 +784,7 @@ private fun OverlayQuickSearchPanel(
 
                                                             SearchSectionType.SETTINGS -> if (state.systemSettings.isNotEmpty()) {
                                                                 item(key = "ov_settings") {
-                                                                    FloatingInnerCard(innerCardBg, innerCardBorder) {
+                                                                    GlassCard(Modifier.fillMaxWidth()) {
                                                                         Column(modifier = Modifier.padding(vertical = 3.dp)) {
                                                                             state.systemSettings.take(3).forEach { item ->
                                                                                 SystemSettingResultRow(item, { onOpenSystemSetting(item) }, fgPrimary, fgSecondary)
@@ -890,7 +796,7 @@ private fun OverlayQuickSearchPanel(
 
                                                             SearchSectionType.FILES -> if (state.localFiles.isNotEmpty()) {
                                                                 item(key = "ov_files") {
-                                                                    FloatingInnerCard(innerCardBg, innerCardBorder) {
+                                                                    GlassCard(Modifier.fillMaxWidth()) {
                                                                         Column(modifier = Modifier.padding(vertical = 3.dp)) {
                                                                             state.localFiles.take(3).forEach { item ->
                                                                                 LocalFileResultRow(item, { onOpenLocalFile(item) }, fgPrimary, fgSecondary)
@@ -909,15 +815,13 @@ private fun OverlayQuickSearchPanel(
                                                                         animationSpec = tween(140),
                                                                         label = "shortcutRightFade",
                                                                     )
-                                                                    FloatingInnerCard(
-                                                                        bgColor = innerCardBg,
-                                                                        borderColor = innerCardBorder,
-                                                                    ) {
+                                                                    GlassCard(Modifier.fillMaxWidth()) {
                                                                         LazyRow(
                                                                             state = shortcutRowState,
+                                                                            overscrollEffect = null,
                                                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
                                                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                                            modifier = Modifier
+                                                                            modifier = Modifier.overScrollHorizontal()
                                                                                 .fillMaxWidth()
                                                                                 .graphicsLayer {
                                                                                     compositingStrategy = if (rightFadeStrength > 0.005f) {
@@ -969,10 +873,7 @@ private fun OverlayQuickSearchPanel(
 
                                                             SearchSectionType.BROWSER -> if (state.browserEntries.isNotEmpty()) {
                                                                 item(key = "ov_browser") {
-                                                                    FloatingInnerCard(
-                                                                        bgColor = innerCardBg,
-                                                                        borderColor = innerCardBorder,
-                                                                    ) {
+                                                                    GlassCard(Modifier.fillMaxWidth()) {
                                                                         Column(modifier = Modifier.padding(vertical = 3.dp)) {
                                                                             state.browserEntries.take(4).forEach { entry ->
                                                                                 BrowserEntryResultRow(
@@ -992,10 +893,7 @@ private fun OverlayQuickSearchPanel(
 
                                                             SearchSectionType.CONTACTS -> if (state.contacts.isNotEmpty()) {
                                                                 item(key = "ov_contacts") {
-                                                                    FloatingInnerCard(
-                                                                        bgColor = innerCardBg,
-                                                                        borderColor = innerCardBorder,
-                                                                    ) {
+                                                                    GlassCard(Modifier.fillMaxWidth()) {
                                                                         Column(modifier = Modifier.padding(vertical = 3.dp)) {
                                                                             state.contacts.take(3).forEach { c ->
                                                                                 ContactResultRow(
@@ -1017,10 +915,7 @@ private fun OverlayQuickSearchPanel(
 
                                                             SearchSectionType.SMS -> if (state.smsList.isNotEmpty()) {
                                                                 item(key = "ov_sms") {
-                                                                    FloatingInnerCard(
-                                                                        bgColor = innerCardBg,
-                                                                        borderColor = innerCardBorder,
-                                                                    ) {
+                                                                    GlassCard(Modifier.fillMaxWidth()) {
                                                                         Column(modifier = Modifier.padding(vertical = 3.dp)) {
                                                                             state.smsList.take(3).forEach { sms ->
                                                                                 Row(
@@ -1080,10 +975,7 @@ private fun OverlayQuickSearchPanel(
                                                 // Live Search Suggestions
                                                 if (combinedSuggestions.isNotEmpty()) {
                                                     item(key = "ov_suggestions") {
-                                                        FloatingInnerCard(
-                                                            bgColor = innerCardBg,
-                                                            borderColor = innerCardBorder,
-                                                        ) {
+                                                        GlassCard(Modifier.fillMaxWidth()) {
                                                             Column(modifier = Modifier.padding(vertical = 3.dp)) {
                                                                 combinedSuggestions.forEach { sug ->
                                                                     Row(
@@ -1093,7 +985,7 @@ private fun OverlayQuickSearchPanel(
                                                                                 if (defaultEngine != null) onSearchEngine(defaultEngine, sug)
                                                                                 else onQueryChange(sug)
                                                                             }
-                                                                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                                                                            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                                                                         verticalAlignment = Alignment.CenterVertically,
                                                                     ) {
                                                                         EvoSymbolIcon(MiuixIcons.Symbol.Search, contentDescription = null, tint = fgSecondary, size = EvoIcons.SizeInline)
@@ -1106,13 +998,7 @@ private fun OverlayQuickSearchPanel(
                                                                             overflow = TextOverflow.Ellipsis,
                                                                             modifier = Modifier.weight(1f),
                                                                         )
-                                                                        Box(
-                                                                            modifier = Modifier
-                                                                                .size(32.dp)
-                                                                                .clip(CircleShape)
-                                                                                .clickable(onClickLabel = "填入搜索词") { onQueryChange(sug) },
-                                                                            contentAlignment = Alignment.Center,
-                                                                        ) {
+                                                                        IconButton(onClick = { onQueryChange(sug) }) {
                                                                             EvoInsertArrowIcon(tint = fgSecondary)
                                                                         }
                                                                     }
@@ -1123,68 +1009,30 @@ private fun OverlayQuickSearchPanel(
                                                 }
 
                                                 // Idle Compact Clipboard Strip
-                                                if (hasIdleClip) {
+                                                if (idleClip != null) {
                                                     item(key = "ov_clip") {
-                                                        val directMatch = state.clipboardDirectMatch?.takeIf {
-                                                            it.sourceText == state.clipboardText
-                                                        }
-                                                        FloatingInnerCard(
-                                                            bgColor = innerCardBg,
-                                                            borderColor = innerCardBorder,
-                                                            cornerRadius = 14.dp,
-                                                        ) {
+                                                        GlassCard(Modifier.fillMaxWidth()) {
                                                             Row(
                                                                 modifier = Modifier
                                                                     .fillMaxWidth()
-                                                                    .clickable { onQueryChange(state.clipboardText) }
-                                                                    .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                                                    .clickable { onQueryChange(idleClip.text) }
+                                                                    .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                                                                 verticalAlignment = Alignment.CenterVertically,
                                                             ) {
                                                                 EvoSymbolIcon(MiuixIcons.Symbol.Paste, contentDescription = null, tint = fgSecondary, size = EvoIcons.SizeInline)
                                                                 Spacer(Modifier.width(8.dp))
                                                                 Text(
-                                                                    text = state.clipboardText,
+                                                                    text = idleClip.text,
                                                                     style = MiuixTheme.textStyles.footnote1,
                                                                     color = fgSecondary,
                                                                     maxLines = 1,
                                                                     overflow = TextOverflow.Ellipsis,
                                                                     modifier = Modifier.weight(1f),
                                                                 )
-                                                                if (directMatch != null) {
-                                                                    Row(
-                                                                        modifier = Modifier
-                                                                            .clip(CircleShape)
-                                                                            .background(MiuixTheme.colorScheme.primaryContainer, CircleShape)
-                                                                            .clickable { onLaunchCopyDirect(directMatch) }
-                                                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                                                        verticalAlignment = Alignment.CenterVertically,
-                                                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                                                    ) {
-                                                                        EvoSymbolIcon(
-                                                                            MiuixIcons.Symbol.OpenWithOtherApp,
-                                                                            contentDescription = null,
-                                                                            tint = MiuixTheme.colorScheme.onPrimaryContainer,
-                                                                            size = 14.dp,
-                                                                        )
-                                                                        Text(
-                                                                            text = directMatch.appName,
-                                                                            style = MiuixTheme.textStyles.footnote2,
-                                                                            color = MiuixTheme.colorScheme.onPrimaryContainer,
-                                                                            fontWeight = FontWeight.Medium,
-                                                                            maxLines = 1,
-                                                                        )
-                                                                    }
-                                                                } else {
-                                                                    Box(
-                                                                        modifier = Modifier
-                                                                            .size(30.dp)
-                                                                            .clip(CircleShape)
-                                                                            .clickable { onOpenJieba(state.clipboardText) },
-                                                                        contentAlignment = Alignment.Center,
-                                                                    ) {
-                                                                        EvoSymbolIcon(MiuixIcons.Symbol.Cut, contentDescription = "分词", tint = fgSecondary, size = EvoIcons.SizeInline)
-                                                                    }
-                                                                }
+                                                                Spacer(Modifier.width(4.dp))
+                                                                ClipboardHintActions(
+                                                                    idleClip, onOpenUrl, onLaunchCopyDirect, onOpenJieba, iconTint = fgSecondary,
+                                                                )
                                                             }
                                                         }
                                                     }
@@ -1194,10 +1042,7 @@ private fun OverlayQuickSearchPanel(
                                                 if (hasIdleApps) {
                                                     item(key = "ov_idle_apps") {
                                                         val topFive = state.apps.take(5)
-                                                        FloatingInnerCard(
-                                                            bgColor = innerCardBg,
-                                                            borderColor = innerCardBorder,
-                                                        ) {
+                                                        GlassCard(Modifier.fillMaxWidth()) {
                                                             Row(
                                                                 modifier = Modifier
                                                                     .fillMaxWidth()
@@ -1205,14 +1050,9 @@ private fun OverlayQuickSearchPanel(
                                                                 horizontalArrangement = Arrangement.SpaceEvenly,
                                                             ) {
                                                                 topFive.forEach { app ->
-                                                                    GlassAppTile(
-                                                                        packageName = app.packageName,
-                                                                        label = app.label,
-                                                                        isFrozen = app.isFrozen,
-                                                                        labelColor = fgPrimary,
-                                                                        onClick = { onLaunchApp(app.packageName) },
-                                                                        modifier = Modifier.weight(1f),
-                                                                    )
+                                                                    key(app.packageName) {
+                                                                        GlassAppTile(app, fgPrimary, onLaunchApp, onLongPressApp, Modifier.weight(1f))
+                                                                    }
                                                                 }
                                                                 repeat(5 - topFive.size) {
                                                                     Spacer(Modifier.weight(1f))
@@ -1233,66 +1073,26 @@ private fun OverlayQuickSearchPanel(
                                         }
                                     }
 
-                                    // === STATIONARY INTEGRATED ENGINE FOOTER INSIDE THE UNIFIED PANEL ===
                                     if (enabledEngines.isNotEmpty()) {
-                                        val showIcon = engineDisplayMode != ItemDisplayMode.TEXT_ONLY
-                                        val showText = engineDisplayMode != ItemDisplayMode.ICON_ONLY
                                         LazyRow(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(48.dp)
-                                                .background(footerTintBg),
-                                            horizontalArrangement = Arrangement.spacedBy(if (showText) 6.dp else 4.dp),
+                                            modifier = Modifier.fillMaxWidth().background(footerTintBg).overScrollHorizontal(),
+                                            overscrollEffect = null,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             items(enabledEngines, key = { it.id }) { engine ->
-                                                val onEngineClick = {
-                                                    val input = queryField.text.toString()
-                                                    val query = EngineTags.resolve(input, engines)?.second ?: input.trim()
-                                                    onSearchEngine(engine, query)
-                                                }
-                                                if (showText) {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .clip(CircleShape)
-                                                            .background(fgChipBg)
-                                                            .clickable(onClick = onEngineClick)
-                                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                    ) {
-                                                        if (showIcon) {
-                                                            AppIconView(
-                                                                packageName = "",
-                                                                fallbackLetter = engine.shortLabel.ifBlank { engine.name },
-                                                                customIconPath = engine.customIconPath,
-                                                                size = 16.dp,
-                                                            )
-                                                            Spacer(Modifier.width(5.dp))
-                                                        }
-                                                        Text(
-                                                            text = engine.name,
-                                                            style = MiuixTheme.textStyles.footnote1,
-                                                            color = fgPrimary,
-                                                            fontWeight = FontWeight.Medium,
-                                                        )
-                                                    }
-                                                } else {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(34.dp)
-                                                            .clip(CircleShape)
-                                                            .clickable(onClick = onEngineClick),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        AppIconView(
-                                                            packageName = "",
-                                                            fallbackLetter = engine.shortLabel.ifBlank { engine.name },
-                                                            customIconPath = engine.customIconPath,
-                                                            size = 22.dp,
-                                                        )
-                                                    }
-                                                }
+                                                EngineItemChip(
+                                                    engine = engine,
+                                                    displayMode = engineDisplayMode,
+                                                    containerColor = fgChipBg,
+                                                    contentColor = fgPrimary,
+                                                    onClick = {
+                                                        val input = queryField.text.toString()
+                                                        val query = EngineTags.resolve(input, engines)?.second ?: input.trim()
+                                                        onSearchEngine(engine, query)
+                                                    },
+                                                )
                                             }
                                         }
                                     }
@@ -1300,22 +1100,16 @@ private fun OverlayQuickSearchPanel(
                             }
                         }
 
-                        // === CONTAINER 2: SOLE HERO LIQUID GLASS SEARCH PILL ===
-                        FloatingGlassSurface(
-                            shape = CircleShape,
-                            cornerRadiusDp = 26.dp,
-                            tier = OverlaySurfaceTier.HERO_GLASS,
-                            modifier = Modifier.height(52.dp),
+                        GlassFloatingToolbar(
+                            modifier = Modifier.fillMaxWidth(),
+                            backdrop = backdrop,
+                            outSidePadding = PaddingValues(0.dp),
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = {},
-                                    )
-                                    .padding(start = 18.dp, end = 16.dp),
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 EvoSymbolIcon(
@@ -1356,43 +1150,27 @@ private fun OverlayQuickSearchPanel(
                                 }
 
                                 if (queryField.text.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .clickable { onQueryChange("") },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
+                                    IconButton(onClick = { onQueryChange("") }) {
                                         EvoSymbolIcon(MiuixIcons.Symbol.Clear, contentDescription = "清除", tint = fgSecondary, size = EvoIcons.SizeRow)
                                     }
                                 }
 
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .clickable(onClick = onOpenQr),
-                                    contentAlignment = Alignment.Center,
-                                ) {
+                                IconButton(onClick = onOpenQr) {
                                     EvoSymbolIcon(
                                         MiuixIcons.Symbol.Scan,
-                                        contentDescription = "扫码",
-                                        tint = fgPrimary.copy(alpha = 0.88f),
+                                        contentDescription = stringResource(R.string.qr_scan_title),
+                                        tint = fgPrimary,
                                         size = 20.dp,
                                     )
                                 }
 
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "搜索",
-                                    style = MiuixTheme.textStyles.headline2,
-                                    color = fgPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable { if (queryField.text.isNotBlank()) submitQuery() else onDismiss() }
-                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                TextButton(
+                                    text = if (queryField.text.isBlank()) "取消" else "搜索",
+                                    onClick = { if (queryField.text.isNotBlank()) submitQuery() else onDismiss() },
+                                    minHeight = 40.dp,
+                                    minWidth = 48.dp,
+                                    insideMargin = PaddingValues(horizontal = 8.dp),
+                                    colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = fgAccent),
                                 )
                             }
                         }
@@ -1403,30 +1181,55 @@ private fun OverlayQuickSearchPanel(
     }
 }
 
+/** The panel samples the screen image. The action sheet samples the panel, never its own scrim. */
+@Composable
+private fun OverlayPanelHost(
+    modifier: Modifier,
+    menuActive: Boolean,
+    recordPanel: Boolean,
+    notices: SnackbarHostState,
+    menu: @Composable (Backdrop?) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val page = if (recordPanel) rememberLayerBackdrop() else null
+    Scaffold(
+        modifier = modifier,
+        containerColor = Color.Transparent,
+        contentWindowInsets = WindowInsets(0),
+        snackbarHost = { SnackbarHost(state = notices) },
+    ) { _ ->
+        Box(Modifier.fillMaxSize().behindModal(menuActive).recordScene(page)) { content() }
+        menu(page)
+    }
+}
+
 @Composable
 private fun GlassAppTile(
-    packageName: String,
-    label: String,
-    isFrozen: Boolean,
+    app: InstalledApp,
     labelColor: Color,
-    onClick: () -> Unit,
+    onLaunchApp: (String) -> Unit,
+    onLongPressApp: (InstalledApp) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .squircleClip(14.dp)
+            .combinedClickable(
+                onClick = { onLaunchApp(app.packageName) },
+                onLongClickLabel = stringResource(R.string.app_actions),
+                onLongClick = { onLongPressApp(app) },
+            )
             .padding(horizontal = 2.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(contentAlignment = Alignment.BottomEnd) {
             AppIconView(
-                packageName = packageName,
-                fallbackLetter = label,
+                packageName = app.packageName,
+                fallbackLetter = app.label,
                 size = 46.dp,
-                modifier = if (isFrozen) Modifier.alpha(0.58f) else Modifier,
+                modifier = if (app.isFrozen) Modifier.alpha(0.58f) else Modifier,
             )
-            if (isFrozen) {
+            if (app.isFrozen) {
                 Box(
                     modifier = Modifier
                         .size(16.dp)
@@ -1445,9 +1248,9 @@ private fun GlassAppTile(
         }
         Spacer(Modifier.height(5.dp))
         Text(
-            text = label,
+            text = app.label,
             style = MiuixTheme.textStyles.footnote2,
-            color = if (isFrozen) labelColor.copy(alpha = 0.65f) else labelColor,
+            color = if (app.isFrozen) labelColor.copy(alpha = 0.65f) else labelColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,

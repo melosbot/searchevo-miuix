@@ -22,13 +22,12 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -36,26 +35,26 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,14 +63,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -79,14 +81,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.searchevo.miuix.data.ActionRouter
-import com.searchevo.miuix.data.FloatingGlassStyle
 import com.searchevo.miuix.data.ItemDisplayMode
 import com.searchevo.miuix.data.OcrConfig
 import com.searchevo.miuix.data.OcrEngineOption
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.UserSettings
 import com.searchevo.miuix.data.sortedEnabledEngines
-import com.searchevo.miuix.data.toFloatingGlassStyle
 import com.searchevo.miuix.ocr.CopyEvoOcrEngine
 import com.searchevo.miuix.ocr.OcrTextBlock
 import com.searchevo.miuix.ocr.OnlineOcrEngines
@@ -94,39 +94,36 @@ import com.searchevo.miuix.service.EvoAccessibilityService
 import com.searchevo.miuix.ui.components.EngineItemChip
 import com.searchevo.miuix.ui.components.EvoIcons
 import com.searchevo.miuix.ui.components.EvoSymbolIcon
-import com.searchevo.miuix.ui.components.FloatingGlassSurface
+import com.searchevo.miuix.ui.components.FloatingOverlayScene
+import com.searchevo.miuix.ui.components.FloatingResultPanel
 import com.searchevo.miuix.ui.components.JiebaTokenFlow
-import com.searchevo.miuix.ui.components.OverlaySurfaceTier
-import com.searchevo.miuix.ui.components.ProvideOverlayGlassEnv
 import com.searchevo.miuix.ui.components.disableOverlayWindowTransition
+import com.searchevo.miuix.ui.components.panelScroll
 import com.searchevo.miuix.ui.theme.SearchEvoTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassFloatingActionButton
+import top.yukonga.miuix.kmp.glass.GlassFloatingToolbar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.AiScan
 import top.yukonga.miuix.kmp.icon.symbol.Album1
 import top.yukonga.miuix.kmp.icon.symbol.Clear
 import top.yukonga.miuix.kmp.icon.symbol.Close1
-import top.yukonga.miuix.kmp.icon.symbol.Copy
 import top.yukonga.miuix.kmp.icon.symbol.Cut
 import top.yukonga.miuix.kmp.icon.symbol.ListView
-import top.yukonga.miuix.kmp.icon.symbol.Search
-import top.yukonga.miuix.kmp.icon.symbol.SelectAll
-import top.yukonga.miuix.kmp.icon.symbol.Share
-import top.yukonga.miuix.kmp.icon.symbol.Translate
-import top.yukonga.miuix.kmp.squircle.squircleBackground
-import top.yukonga.miuix.kmp.squircle.squircleClip
-import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollHorizontal
+import top.yukonga.miuix.kmp.utils.overScrollVertical
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -134,8 +131,7 @@ import kotlin.math.roundToInt
  * In-place Direct On-Screen OCR Overlay (`singleInstance` + isolated `taskAffinity=""`)
  * so triggering from any third-party app NEVER pulls SearchEVO's main task to the foreground!
  *
- * Designed strictly with MIUIX 0.9.5-rc05 adaptive theme colors, squircle geometry,
- * borderless MIUIX Symbol bottom toolbar, and inline Jieba word-cut sheet.
+ * The selection canvas stays in full-screen coordinates beneath the floating controls.
  */
 class ScreenOcrActivity : ComponentActivity() {
 
@@ -223,7 +219,7 @@ class ScreenOcrActivity : ComponentActivity() {
                     isExternalCopyEvo = isExternalCopyEvoState.value,
                     initialErrorHint = galleryError?.let { stringResource(it) } ?: errorHintState.value,
                     ocrConfig = settings.ocrConfig,
-                    glassStyle = settings.toFloatingGlassStyle(),
+                    enableGlassBlur = settings.enableGlassBlur,
                     engineDisplayMode = settings.engineDisplayMode,
                     initialSingleCharMode = settings.jiebaSingleCharMode,
                     engines = settings.sortedEnabledEngines(),
@@ -343,7 +339,7 @@ private fun ScreenOcrFullScreenOverlay(
     isExternalCopyEvo: Boolean,
     initialErrorHint: String?,
     ocrConfig: OcrConfig,
-    glassStyle: FloatingGlassStyle,
+    enableGlassBlur: Boolean,
     engineDisplayMode: ItemDisplayMode,
     initialSingleCharMode: Boolean,
     engines: List<SearchEngine>,
@@ -356,7 +352,6 @@ private fun ScreenOcrFullScreenOverlay(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val accRunning by EvoAccessibilityService.isRunning.collectAsStateWithLifecycle()
 
     var activeEngine by remember(ocrConfig.engine, isFromGallery, isExternalCopyEvo, currentBitmap != null) {
         mutableStateOf(
@@ -422,6 +417,7 @@ private fun ScreenOcrFullScreenOverlay(
                 listMode = true
                 statusLabel = "系统识别 · ${initialSystemBlocks.size} 段"
             } else {
+                blocks = emptyList()
                 statusLabel = initialErrorHint ?: "请选择图片进行识字"
             }
             return@LaunchedEffect
@@ -462,6 +458,7 @@ private fun ScreenOcrFullScreenOverlay(
                 }
             }
         }
+        ensureActive()
         isRecognizing = false
         res.onSuccess { out ->
             blocks = out.blocks
@@ -496,17 +493,20 @@ private fun ScreenOcrFullScreenOverlay(
         }
     }
 
-    val backdrop = rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface)
+    // The original screen belongs to another window. Only our list or gallery image can be recorded.
+    val showList = if (currentBitmap == null) blocks.isNotEmpty() else listMode
+    val hasScene = showList || (isFromGallery && currentBitmap != null)
+    var headerHeightPx by remember { mutableIntStateOf(0) }
+    var dockHeightPx by remember { mutableIntStateOf(0) }
     val miuixPrimary = MiuixTheme.colorScheme.primary
     val miuixOnSurface = MiuixTheme.colorScheme.onSurface
     val miuixSummary = MiuixTheme.colorScheme.onSurfaceVariantSummary
 
-    ProvideOverlayGlassEnv(
-        style = glassStyle,
-        backdrop = backdrop,
-        hasLiveBackdrop = isFromGallery && currentBitmap != null,
-        forcePerComponentBlur = glassStyle.enableGlassBlur,
-    ) {
+    FloatingOverlayScene(
+        enabled = hasScene && enableGlassBlur,
+        backgroundColor = if (showList) MiuixTheme.colorScheme.surface else Color.Black,
+    ) { backdrop ->
+        val recordScene = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -517,15 +517,16 @@ private fun ScreenOcrFullScreenOverlay(
                 Card(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .padding(22.dp)
+                        .safeDrawingPadding()
+                        .padding(12.dp)
                         .widthIn(max = 520.dp),
                 ) {
                     Column(
-                        modifier = Modifier.padding(18.dp),
+                        modifier = Modifier.panelScroll().padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = if (isFromGallery) stringResource(R.string.tools_image_ocr) else "屏幕文字识别 (PaddleOCR / 系统直取)",
+                            text = stringResource(if (isFromGallery) R.string.tools_image_ocr else R.string.window_ocr_title),
                             style = MiuixTheme.textStyles.title4,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -535,20 +536,33 @@ private fun ScreenOcrFullScreenOverlay(
                             style = MiuixTheme.textStyles.body2,
                             color = miuixSummary,
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            TextButton(
-                                text = "相册选图识字",
-                                onClick = onPickImage,
-                                colors = ButtonDefaults.textButtonColorsPrimary(),
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (!isFromGallery) {
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val style = MiuixTheme.textStyles.body1
+                            val buttonWidth = with(LocalDensity.current) { style.fontSize.toDp() * 5 } + 16.dp
+                            val margin = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                maxItemsInEachRow = if (maxWidth >= buttonWidth * 2 + 12.dp) 2 else 1,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (!isFromGallery) {
+                                    TextButton(
+                                        text = stringResource(R.string.window_ocr_accessibility),
+                                        onClick = onOpenAccessibility,
+                                        textStyle = style,
+                                        insideMargin = margin,
+                                        minHeight = 48.dp,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                                 TextButton(
-                                    text = if (accRunning) "重开无障碍授权" else "开启无障碍服务",
-                                    onClick = onOpenAccessibility,
+                                    text = stringResource(R.string.window_ocr_pick),
+                                    onClick = onPickImage,
+                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    textStyle = style,
+                                    insideMargin = margin,
+                                    minHeight = 48.dp,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -560,14 +574,24 @@ private fun ScreenOcrFullScreenOverlay(
                         )
                     }
                 }
-            } else if (listMode || bmp == null) {
+            } else if (showList || bmp == null) {
+                val density = LocalDensity.current
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(MiuixTheme.colorScheme.surface)
-                        .then(if (isFromGallery) Modifier.layerBackdrop(backdrop) else Modifier)
-                        .statusBarsPadding(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 66.dp, bottom = 220.dp),
+                        .then(recordScene)
+                        .safeDrawingPadding()
+                        .wrapContentWidth()
+                        .widthIn(max = 760.dp)
+                        .fillMaxWidth().overScrollVertical(),
+                    overscrollEffect = null,
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 16.dp + with(density) { if (panelExpanded) headerHeightPx.toDp() else 0.dp },
+                        bottom = 16.dp + with(density) { if (panelExpanded) dockHeightPx.toDp() else 0.dp },
+                    ),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     itemsIndexed(blocks) { idx, block ->
@@ -580,19 +604,22 @@ private fun ScreenOcrFullScreenOverlay(
                                     .background(
                                         if (active) MiuixTheme.colorScheme.tertiaryContainer else Color.Transparent
                                     )
-                                    .clickable {
+                                    .selectable(selected = active) {
                                         if (active) selectedIndices.remove(idx) else selectedIndices.add(idx)
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 if (active) {
                                     Box(
                                         modifier = Modifier
-                                            .size(20.dp)
+                                            .widthIn(min = 24.dp)
+                                            .heightIn(min = 24.dp)
                                             .clip(CircleShape)
-                                            .background(miuixPrimary),
+                                            .background(miuixPrimary)
+                                            .padding(horizontal = 4.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
@@ -700,7 +727,7 @@ private fun ScreenOcrFullScreenOverlay(
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .layerBackdrop(backdrop),
+                                    .then(recordScene),
                             )
                         }
 
@@ -751,7 +778,8 @@ private fun ScreenOcrFullScreenOverlay(
                                         color = if (active) Color.White else miuixPrimary.copy(alpha = 0.82f),
                                         shape = RoundedCornerShape(5.dp),
                                     )
-                                    .clickable {
+                                    .semantics { contentDescription = block.text }
+                                    .selectable(selected = active) {
                                         if (active) selectedIndices.remove(idx) else selectedIndices.add(idx)
                                     },
                             )
@@ -797,36 +825,41 @@ private fun ScreenOcrFullScreenOverlay(
                 }
             }
 
-            // === TOP STATUS & ACTION CAPSULE (UNIFIED HERO GLASS, EXPANDED BY DEFAULT) ===
-            AnimatedVisibility(
-                visible = panelExpanded && (bmp != null || blocks.isNotEmpty()),
-                enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
-                exit = fadeOut() + slideOutVertically(targetOffsetY = { -it }),
-                modifier = Modifier.align(Alignment.TopCenter),
-            ) {
-                FloatingGlassSurface(
-                    shape = CircleShape,
-                    cornerRadiusDp = 24.dp,
-                    tier = OverlaySurfaceTier.HERO_GLASS,
-                    fillMaxWidth = false,
-                    modifier = Modifier
-                        .statusBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+            if (isRecognizing) {
+                GlassFloatingToolbar(
+                    modifier = Modifier.align(Alignment.Center),
+                    backdrop = backdrop,
+                    outSidePadding = PaddingValues(0.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Text(
+                        text = statusLabel,
+                        style = MiuixTheme.textStyles.body2,
+                        color = miuixOnSurface,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                    )
+                }
+            }
+
+            // Keep the canvas full-size. The tools share only the safe viewport, reserving
+            // a strip for selection even when both auxiliary panels are open.
+            Column(
+                modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                AnimatedVisibility(
+                    visible = panelExpanded && (bmp != null || blocks.isNotEmpty()),
+                    enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
+                    exit = fadeOut() + slideOutVertically(targetOffsetY = { -it }),
+                    modifier = Modifier.widthIn(max = 580.dp).onSizeChanged { headerHeightPx = it.height },
+                ) {
+                    GlassFloatingToolbar(
+                        modifier = Modifier.fillMaxWidth(),
+                        backdrop = backdrop,
+                        cornerRadius = 24.dp,
+                        outSidePadding = PaddingValues(0.dp),
                     ) {
-                        Text(
-                            text = initialErrorHint ?: statusLabel,
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = miuixOnSurface,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
                         val cycleEngines = remember(isFromGallery, bmp, initialSystemBlocks) {
                             buildList {
                                 if (bmp != null && CopyEvoOcrEngine.isLocalEnginePackaged()) {
@@ -842,353 +875,204 @@ private fun ScreenOcrFullScreenOverlay(
                                 }
                             }
                         }
-                        if (cycleEngines.size > 1) {
-                            Text(
-                                text = activeEngine.shortLabel,
-                                style = MiuixTheme.textStyles.footnote2,
-                                color = miuixPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .squircleClip(8.dp)
-                                    .squircleBackground(MiuixTheme.colorScheme.tertiaryContainer, 8.dp)
-                                    .clickable {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = initialErrorHint ?: statusLabel,
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = miuixOnSurface,
+                                    maxLines = if (cycleEngines.size > 1) 1 else 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (cycleEngines.size > 1) {
+                                TextButton(
+                                    text = activeEngine.shortLabel,
+                                    textStyle = MiuixTheme.textStyles.footnote1,
+                                    insideMargin = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                    colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = miuixPrimary),
+                                    onClick = {
                                         val cur = cycleEngines.indexOf(activeEngine)
                                         activeEngine = cycleEngines[(cur + 1) % cycleEngines.size]
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .clickable { listMode = !listMode },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            EvoSymbolIcon(
-                                symbol = MiuixIcons.Symbol.ListView,
-                                contentDescription = if (listMode) "原屏视图" else "列表视图",
-                                tint = if (listMode) miuixPrimary else miuixOnSurface,
-                                size = EvoIcons.SizeNav,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onPickImage),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            EvoSymbolIcon(
-                                symbol = MiuixIcons.Symbol.Album1,
-                                contentDescription = "换图",
-                                tint = miuixOnSurface,
-                                size = EvoIcons.SizeNav,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onBack),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            EvoSymbolIcon(
-                                symbol = MiuixIcons.Symbol.Close1,
-                                contentDescription = "关闭",
-                                tint = miuixOnSurface,
-                                size = EvoIcons.SizeNav,
-                            )
+                                    },
+                                )
+                            }
+                            if (bmp != null) {
+                                IconButton(
+                                    onClick = { listMode = !listMode },
+                                    modifier = Modifier.size(48.dp).semantics { selected = showList },
+                                ) {
+                                    EvoSymbolIcon(
+                                        symbol = MiuixIcons.Symbol.ListView,
+                                        contentDescription = if (listMode) "原屏视图" else "列表视图",
+                                        tint = if (showList) miuixPrimary else miuixOnSurface,
+                                        size = EvoIcons.SizeNav,
+                                    )
+                                }
+                            }
+                            IconButton(onClick = onPickImage, modifier = Modifier.size(48.dp)) {
+                                EvoSymbolIcon(
+                                    symbol = MiuixIcons.Symbol.Album1,
+                                    contentDescription = "换图",
+                                    tint = miuixOnSurface,
+                                    size = EvoIcons.SizeNav,
+                                )
+                            }
+                            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                                EvoSymbolIcon(
+                                    symbol = MiuixIcons.Symbol.Close1,
+                                    contentDescription = "关闭",
+                                    tint = miuixOnSurface,
+                                    size = EvoIcons.SizeNav,
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            if (isRecognizing) {
-                FloatingGlassSurface(
-                    shape = RoundedCornerShape(20.dp),
-                    cornerRadiusDp = 20.dp,
-                    tier = OverlaySurfaceTier.HERO_GLASS,
-                    fillMaxWidth = false,
-                    modifier = Modifier.align(Alignment.Center),
+                Spacer(Modifier.height(48.dp))
+                AnimatedVisibility(
+                    visible = panelExpanded && blocks.isNotEmpty(),
+                    enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
+                    exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
+                    modifier = Modifier.weight(1f, fill = false).widthIn(max = 580.dp)
+                        .onSizeChanged { dockHeightPx = it.height },
                 ) {
-                    Text(
-                        text = statusLabel,
-                        style = MiuixTheme.textStyles.body2,
-                        color = miuixOnSurface,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-                    )
-                }
-            }
-
-            // === BOTTOM MIUIX FLOATING DOCK (UNIFIED PANEL GLASS, EXPANDED BY DEFAULT) ===
-            AnimatedVisibility(
-                visible = panelExpanded && blocks.isNotEmpty(),
-                enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
-                exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .widthIn(max = 580.dp),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    // 1) Inline MIUIX Jieba Panel
-                    AnimatedVisibility(
-                        visible = showInlineJieba,
-                        enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
-                        exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
-                    ) {
-                        FloatingGlassSurface(
-                            shape = RoundedCornerShape(22.dp),
-                            cornerRadiusDp = 22.dp,
-                            tier = OverlaySurfaceTier.UNIFIED_PANEL,
+                    OcrDockLayout { pinActions ->
+                        AnimatedVisibility(
+                            visible = showInlineJieba || showEngineRow,
+                            modifier = if (pinActions) Modifier.weight(1f, fill = false) else Modifier,
+                            enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
+                            exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(),
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                            FloatingResultPanel(backdrop) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().then(
+                                        if (pinActions) Modifier.heightIn(max = 300.dp).panelScroll()
+                                        else Modifier,
+                                    ).padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            text = "分词选词",
-                                            style = MiuixTheme.textStyles.headline2,
-                                            color = miuixOnSurface,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Text(
-                                            text = if (singleCharMode) "单字" else "词组",
-                                            style = MiuixTheme.textStyles.footnote2,
-                                            color = miuixPrimary,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier
-                                                .squircleClip(8.dp)
-                                                .squircleBackground(MiuixTheme.colorScheme.tertiaryContainer, 8.dp)
-                                                .clickable { singleCharMode = !singleCharMode }
-                                                .padding(horizontal = 9.dp, vertical = 3.dp),
-                                        )
-                                    }
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        if (selectedTokenIndices.isNotEmpty()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(28.dp)
-                                                    .clip(CircleShape)
-                                                    .clickable { selectedTokenIndices.clear() },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                EvoSymbolIcon(
-                                                    symbol = MiuixIcons.Symbol.Clear,
-                                                    contentDescription = "重置",
-                                                    tint = miuixPrimary,
-                                                    size = EvoIcons.SizeInline,
+                                    if (showEngineRow) {
+                                        LazyRow(
+                                            modifier = Modifier.overScrollHorizontal(),
+                                            overscrollEffect = null,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            items(engines, key = { it.id }) { engine ->
+                                                EngineItemChip(
+                                                    engine = engine,
+                                                    displayMode = engineDisplayMode,
+                                                    containerColor = MiuixTheme.colorScheme.secondaryContainer,
+                                                    contentColor = MiuixTheme.colorScheme.onSecondaryContainer,
+                                                    onClick = {
+                                                        if (activeActionText.isNotBlank()) onSearch(engine, activeActionText)
+                                                    },
                                                 )
                                             }
                                         }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .clickable { showInlineJieba = false },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            EvoSymbolIcon(
-                                                symbol = MiuixIcons.Symbol.Close1,
-                                                contentDescription = "收起分词",
-                                                tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                                size = EvoIcons.SizeRow,
-                                            )
-                                        }
                                     }
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 210.dp)
-                                        .verticalScroll(rememberScrollState()),
-                                ) {
-                                    JiebaTokenFlow(
-                                        tokens = jiebaTokens,
-                                        selectedIndices = selectedTokenIndices,
-                                        onToggleIndex = { idx ->
-                                            if (idx in selectedTokenIndices) selectedTokenIndices.remove(idx) else selectedTokenIndices.add(idx)
-                                        },
-                                        maxTokens = 140,
-                                        chipCornerDp = 10.dp,
-                                        spacingDp = 6.dp,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // 2) Inline Search Engine Strip (reusing EngineItemChip!)
-                    if (showEngineRow) {
-                        FloatingGlassSurface(
-                            shape = RoundedCornerShape(18.dp),
-                            cornerRadiusDp = 18.dp,
-                            tier = OverlaySurfaceTier.UNIFIED_PANEL,
-                        ) {
-                            LazyRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                items(engines, key = { it.id }) { engine ->
-                                    EngineItemChip(
-                                        engine = engine,
-                                        displayMode = engineDisplayMode,
-                                        containerColor = MiuixTheme.colorScheme.secondaryContainer,
-                                        contentColor = MiuixTheme.colorScheme.onSecondaryContainer,
-                                        onClick = {
-                                            if (activeActionText.isNotBlank()) onSearch(engine, activeActionText)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // 3) Unified Glass Floating Toolbar with Borderless Symbol Actions
-                    FloatingGlassSurface(
-                        shape = RoundedCornerShape(22.dp),
-                        cornerRadiusDp = 22.dp,
-                        tier = OverlaySurfaceTier.UNIFIED_PANEL,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
-                            verticalArrangement = Arrangement.spacedBy(9.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                val preview = when {
-                                    showInlineJieba && selectedTokenIndices.isNotEmpty() ->
-                                        "已拼词：${activeActionText.replace('\n', ' ').take(28)}"
-                                    selectedIndices.isEmpty() ->
-                                        "点选或划选文字（未选时默认操作全部 ${blocks.size} 段）"
-                                    else ->
-                                        "已选 ${selectedIndices.size} 段：${selectedBlockText.replace('\n', ' ').take(26)}"
-                                }
-                                Text(
-                                    text = preview,
-                                    style = MiuixTheme.textStyles.footnote1,
-                                    color = miuixSummary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier
-                                            .squircleClip(8.dp)
-                                            .clickable {
-                                                if (selectedIndices.size == blocks.size) {
-                                                    selectedIndices.clear()
-                                                } else {
-                                                    selectedIndices.clear()
-                                                    selectedIndices.addAll(blocks.indices)
+                                    if (showInlineJieba) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "分词选词",
+                                                style = MiuixTheme.textStyles.headline2,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            TextButton(
+                                                text = if (singleCharMode) "单字" else "词组",
+                                                onClick = { singleCharMode = !singleCharMode },
+                                                textStyle = MiuixTheme.textStyles.body2,
+                                                insideMargin = PaddingValues(8.dp),
+                                            )
+                                            if (selectedTokenIndices.isNotEmpty()) {
+                                                IconButton(onClick = { selectedTokenIndices.clear() }, modifier = Modifier.size(48.dp)) {
+                                                    EvoSymbolIcon(
+                                                        symbol = MiuixIcons.Symbol.Clear,
+                                                        contentDescription = "重置",
+                                                        tint = miuixPrimary,
+                                                        size = EvoIcons.SizeInline,
+                                                    )
                                                 }
                                             }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    ) {
-                                        EvoSymbolIcon(
-                                            symbol = MiuixIcons.Symbol.SelectAll,
-                                            contentDescription = null,
-                                            tint = miuixPrimary,
-                                            size = EvoIcons.SizeInline,
+                                            IconButton(onClick = { showInlineJieba = false }, modifier = Modifier.size(48.dp)) {
+                                                EvoSymbolIcon(
+                                                    symbol = MiuixIcons.Symbol.Close1,
+                                                    contentDescription = "收起分词",
+                                                    tint = miuixOnSurface,
+                                                    size = EvoIcons.SizeRow,
+                                                )
+                                            }
+                                        }
+                                        JiebaTokenFlow(
+                                            tokens = jiebaTokens,
+                                            selectedIndices = selectedTokenIndices,
+                                            onToggleIndex = { idx ->
+                                                if (idx in selectedTokenIndices) selectedTokenIndices.remove(idx) else selectedTokenIndices.add(idx)
+                                            },
+                                            maxTokens = 140,
+                                            chipCornerDp = 10.dp,
+                                            spacingDp = 6.dp,
                                         )
-                                        Text(
-                                            text = if (selectedIndices.size == blocks.size) "清空" else "全选",
-                                            style = MiuixTheme.textStyles.footnote1,
-                                            color = miuixPrimary,
-                                            fontWeight = FontWeight.SemiBold,
+                                    }
+                                }
+                            }
+                        }
+
+                        FloatingResultPanel(backdrop) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val preview = when {
+                                        showInlineJieba && selectedTokenIndices.isNotEmpty() -> stringResource(
+                                            R.string.window_tokens_selected, selectedTokenIndices.size, activeActionText.take(28).replace('\n', ' '),
+                                        )
+                                        selectedIndices.isEmpty() -> stringResource(R.string.window_ocr_all, blocks.size)
+                                        else -> stringResource(
+                                            R.string.window_ocr_selected, selectedIndices.size, selectedBlockText.take(26).replace('\n', ' '),
                                         )
                                     }
                                     Text(
-                                        text = "收起",
+                                        text = preview,
                                         style = MiuixTheme.textStyles.footnote1,
                                         color = miuixSummary,
-                                        modifier = Modifier
-                                            .squircleClip(8.dp)
-                                            .clickable { panelExpanded = false }
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(start = 8.dp),
                                     )
+                                    val allSelected = blocks.isNotEmpty() && selectedIndices.size == blocks.size
+                                    OcrTextAction(
+                                        label = stringResource(if (allSelected) R.string.window_clear_selection else R.string.window_select_all),
+                                        active = allSelected,
+                                    ) {
+                                        selectedIndices.clear()
+                                        if (!allSelected) selectedIndices.addAll(blocks.indices)
+                                    }
+                                    OcrTextAction(stringResource(R.string.window_collapse)) { panelExpanded = false }
                                 }
-                            }
-
-                            HorizontalDivider(color = MiuixTheme.colorScheme.dividerLine)
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                MiuixBorderlessAction(
-                                    symbol = MiuixIcons.Symbol.Copy,
-                                    label = "复制",
-                                    highlighted = false,
-                                    onClick = { if (activeActionText.isNotBlank()) onCopy(activeActionText) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                MiuixBorderlessAction(
-                                    symbol = MiuixIcons.Symbol.Cut,
-                                    label = "分词",
-                                    highlighted = showInlineJieba,
-                                    onClick = { showInlineJieba = !showInlineJieba },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                MiuixBorderlessAction(
-                                    symbol = MiuixIcons.Symbol.Search,
-                                    label = "搜索",
-                                    highlighted = showEngineRow,
-                                    onClick = { showEngineRow = !showEngineRow },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                MiuixBorderlessAction(
-                                    symbol = MiuixIcons.Symbol.Translate,
-                                    label = "翻译",
-                                    highlighted = false,
-                                    onClick = { if (activeActionText.isNotBlank()) onTranslate(activeActionText) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                MiuixBorderlessAction(
-                                    symbol = MiuixIcons.Symbol.Share,
-                                    label = "分享",
-                                    highlighted = false,
-                                    onClick = { if (activeActionText.isNotBlank()) onShare(activeActionText) },
-                                    modifier = Modifier.weight(1f),
-                                )
+                                HorizontalDivider(color = MiuixTheme.colorScheme.dividerLine)
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    OcrTextAction(stringResource(R.string.window_copy), Modifier.weight(1f)) {
+                                        if (activeActionText.isNotBlank()) onCopy(activeActionText)
+                                    }
+                                    OcrTextAction(stringResource(R.string.window_segment), Modifier.weight(1f), showInlineJieba) {
+                                        showInlineJieba = !showInlineJieba
+                                    }
+                                    OcrTextAction(stringResource(R.string.window_search), Modifier.weight(1f), showEngineRow) {
+                                        showEngineRow = !showEngineRow
+                                    }
+                                    OcrTextAction(stringResource(R.string.window_translate), Modifier.weight(1f)) {
+                                        if (activeActionText.isNotBlank()) onTranslate(activeActionText)
+                                    }
+                                    OcrTextAction(stringResource(R.string.window_share), Modifier.weight(1f)) {
+                                        if (activeActionText.isNotBlank()) onShare(activeActionText)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1197,49 +1081,35 @@ private fun ScreenOcrFullScreenOverlay(
 
             // === COMPACT DRAGGABLE FLOATING OCR ORB (SHOWN ONLY WHEN COLLAPSED) ===
             if (!panelExpanded && (bmp != null || blocks.isNotEmpty())) {
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
                     val density = LocalDensity.current
-                    val fabSizePx = with(density) { 52.dp.toPx() }
-                    val marginPx = with(density) { 16.dp.toPx() }
-                    val topSafePx = with(density) { 56.dp.toPx() }
-                    val bottomSafePx = with(density) { 92.dp.toPx() }
-                    val maxX = (with(density) { maxWidth.toPx() } - fabSizePx - marginPx).coerceAtLeast(marginPx)
-                    val maxY = (with(density) { maxHeight.toPx() } - fabSizePx - bottomSafePx).coerceAtLeast(topSafePx)
-
-                    if (fabOffsetX < 0f || fabOffsetY < 0f) {
-                        fabOffsetX = maxX
-                        fabOffsetY = maxY
-                    }
-                    val clampedX = fabOffsetX.coerceIn(marginPx, maxX)
-                    val clampedY = fabOffsetY.coerceIn(topSafePx, maxY)
+                    val maxX = with(density) { (maxWidth - 52.dp).toPx().coerceAtLeast(0f) }
+                    val maxY = with(density) { (maxHeight - 52.dp).toPx().coerceAtLeast(0f) }
+                    fun position(offset: Float, limit: Float) = if (offset < 0f) limit else offset.coerceAtMost(limit)
 
                     Box(
                         modifier = Modifier
-                            .offset { IntOffset(clampedX.roundToInt(), clampedY.roundToInt()) }
+                            .offset {
+                                IntOffset(position(fabOffsetX, maxX).roundToInt(), position(fabOffsetY, maxY).roundToInt())
+                            }
                             .size(52.dp)
                             .pointerInput(maxX, maxY) {
                                 detectDragGestures { change, dragAmount ->
                                     change.consume()
-                                    fabOffsetX = (fabOffsetX + dragAmount.x).coerceIn(marginPx, maxX)
-                                    fabOffsetY = (fabOffsetY + dragAmount.y).coerceIn(topSafePx, maxY)
+                                    fabOffsetX = (position(fabOffsetX, maxX) + dragAmount.x).coerceIn(0f, maxX)
+                                    fabOffsetY = (position(fabOffsetY, maxY) + dragAmount.y).coerceIn(0f, maxY)
                                 }
                             },
                     ) {
-                        FloatingGlassSurface(
-                            shape = CircleShape,
-                            cornerRadiusDp = 26.dp,
-                            tier = OverlaySurfaceTier.HERO_GLASS,
-                            fillMaxWidth = false,
-                            consumeClicks = false,
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clickable { panelExpanded = true },
+                        GlassFloatingActionButton(
+                            onClick = { panelExpanded = true },
+                            backdrop = backdrop,
+                            size = 52.dp,
                         ) {
                             EvoSymbolIcon(
                                 symbol = if (selectedIndices.isNotEmpty()) MiuixIcons.Symbol.Cut else MiuixIcons.Symbol.AiScan,
                                 contentDescription = "展开 OCR 工具栏",
-                                tint = miuixPrimary,
+                                tint = MiuixTheme.colorScheme.onPrimary,
                                 size = EvoIcons.SizeNav,
                             )
                         }
@@ -1269,39 +1139,38 @@ private fun ScreenOcrFullScreenOverlay(
 }
 
 @Composable
-private fun MiuixBorderlessAction(
-    symbol: VariableSymbol,
-    label: String,
-    highlighted: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val tint = if (highlighted) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        EvoSymbolIcon(
-            symbol = symbol,
-            contentDescription = label,
-            tint = tint,
-            size = EvoIcons.SizeNav,
-        )
-        Text(
-            text = label,
-            style = MiuixTheme.textStyles.footnote2,
-            color = tint,
-            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal,
-        )
+private fun OcrDockLayout(content: @Composable ColumnScope.(pinActions: Boolean) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // The header and selection strip are already reserved. If the tools would squeeze the
+        // engine or token panel below one usable row, scroll both panels together instead.
+        val pinActions = maxHeight >= 184.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        Column(
+            modifier = if (pinActions) Modifier else Modifier.panelScroll(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            content(pinActions)
+        }
     }
+}
+
+@Composable
+private fun OcrTextAction(
+    label: String,
+    modifier: Modifier = Modifier,
+    active: Boolean? = null,
+    onClick: () -> Unit,
+) {
+    TextButton(
+        text = label,
+        onClick = onClick,
+        modifier = if (active == null) modifier else modifier.semantics { selected = active },
+        minWidth = 48.dp,
+        minHeight = 48.dp,
+        insideMargin = PaddingValues(0.dp),
+        textStyle = if (active == true) MiuixTheme.textStyles.subtitle else MiuixTheme.textStyles.body2,
+        colors = if (active == true) ButtonDefaults.textButtonColorsPrimary()
+        else ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.onSurface),
+    )
 }
 
 private suspend fun loadBitmapFromUri(context: android.content.Context, uri: Uri): Bitmap? = withContext(Dispatchers.IO) {

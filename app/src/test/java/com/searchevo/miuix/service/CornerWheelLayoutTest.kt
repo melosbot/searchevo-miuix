@@ -55,6 +55,36 @@ class CornerWheelLayoutTest {
     }
 
     @Test
+    fun `third ring keeps existing positions on a phone and all twelve targets work on both corners`() {
+        val eight = CornerWheelLayout(393, 850, 8, 1f, 156f, 54f)
+        val full = CornerWheelLayout(393, 850, 12, 1f, 156f, 54f)
+        for (count in 9..12) {
+            val layout = CornerWheelLayout(393, 850, count, 1f, 156f, 54f)
+            assertEquals(eight.left, layout.left.take(8))
+            assertEquals(full.left.take(count), layout.left)
+            assertEquals(count - 8, layout.left.count { it.ring == 2 })
+        }
+        for (width in listOf(280, 320, 360, 393)) for (diameter in listOf(42f, 54f, 68f)) {
+            for (radius in listOf(110f, 156f, 240f)) {
+                val layout = CornerWheelLayout(width, 640, 12, 1f, radius, diameter)
+                for (orbs in listOf(layout.left, layout.right)) {
+                    assertEquals(listOf(3, 5, 4), orbs.groupingBy { it.ring }.eachCount().values.toList())
+                    for (orb in orbs) {
+                        assertTrue(orb.cx in diameter / 2f..width - diameter / 2f)
+                        assertTrue(orb.cy in diameter / 2f..640 - diameter / 2f)
+                        assertEquals(orb.index, layout.evaluate(orbs, orb.cx, orb.cy, 200f).index)
+                        val near = orbs.filterNot { it == orb }.minBy { hypot(it.cx - orb.cx, it.cy - orb.cy) }
+                        val fraction = minOf(.30f, diameter * .49f / hypot(near.cx - orb.cx, near.cy - orb.cy))
+                        val x = orb.cx + (near.cx - orb.cx) * fraction
+                        val y = orb.cy + (near.cy - orb.cy) * fraction
+                        assertEquals(orb.index, layout.evaluate(orbs, x, y, 200f).index)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun `narrow displays and extreme configured sizes always keep 3-5 two-ring split and targetable centers`() {
         for (width in listOf(280, 320, 360, 400)) for (diameter in listOf(42f, 54f, 60f, 68f)) {
             for (radius in listOf(110f, 130f, 156f, 198f, 240f)) {

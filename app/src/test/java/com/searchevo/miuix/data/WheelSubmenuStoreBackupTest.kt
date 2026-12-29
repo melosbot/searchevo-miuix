@@ -46,7 +46,7 @@ class WheelSubmenuStoreBackupTest {
         val rawChildren = List(10) { idx ->
             WheelSlotItem("dup", "子项$idx", WheelSlotType.BUILTIN, EdgeTriggerAction.MAIN_APP, children = listOf(grandChild))
         }
-        val rawSlots = List(10) { idx ->
+        val rawSlots = List(14) { idx ->
             WheelSlotItem("dup", "父项$idx", WheelSlotType.BUILTIN, EdgeTriggerAction.OVERLAY_SEARCH, children = rawChildren)
         }
         store.replaceSettings(
@@ -56,13 +56,13 @@ class WheelSubmenuStoreBackupTest {
             ),
         )
         val saved = store.settingsFlow.first()
-        assertEquals(WheelSlotItem.MAX_WHEEL_SLOTS, saved.wheelSlots.size)
+        assertEquals(12, saved.wheelSlots.size)
         assertEquals(EdgeConfig.SUBMENU_HOLD_MS_RANGE.first, saved.edgeConfig.wheelSubmenuHoldMs)
 
         val allIds = HashSet<String>()
         for (slot in saved.wheelSlots) {
             assertTrue("parent ID must be unique", allIds.add(slot.id))
-            assertEquals(WheelSlotItem.MAX_WHEEL_CHILDREN, slot.children.size)
+            assertEquals(8, slot.children.size)
             for (child in slot.children) {
                 assertTrue("child ID must be unique", allIds.add(child.id))
                 assertTrue("grandchildren must be stripped", child.children.isEmpty())
@@ -71,6 +71,33 @@ class WheelSubmenuStoreBackupTest {
 
         store.updateEdgeConfig { it.copy(wheelSubmenuHoldMs = 9999) }
         assertEquals(EdgeConfig.SUBMENU_HOLD_MS_RANGE.last, store.settingsFlow.first().edgeConfig.wheelSubmenuHoldMs)
+    }
+
+    @Test
+    fun `twelve parents survive add reorder export restore and original format import`() = runBlocking {
+        val store = SettingsStore(app)
+        val slots = List(13) { WheelSlotItem("id$it", "应用$it", WheelSlotType.APP, packageName = "example.app$it") }
+        store.replaceSettings(UserSettings(wheelSlots = slots.take(8)))
+        slots.drop(8).forEach { store.addWheelSlot(it) }
+        val expected = slots.take(12).map { it.packageName }
+        assertEquals(expected, store.settingsFlow.first().wheelSlots.map { it.packageName })
+        store.reorderWheelSlots(11, 0)
+        val reordered = store.settingsFlow.first()
+        assertEquals(expected.last(), reordered.wheelSlots.first().packageName)
+
+        val file = File.createTempFile("wheel_", ".evoBak", app.cacheDir)
+        try {
+            val uri = Uri.fromFile(file)
+            assertTrue(BackupManager.exportBackupToUri(app, uri, reordered).isSuccess)
+            val restored = BackupManager.importBackupFromUri(app, uri, UserSettings()).second
+            assertEquals(reordered.wheelSlots, restored?.wheelSlots)
+            val items = slots.joinToString { """{"type":"OPEN_APP","pkg":"${it.packageName}"}""" }
+            file.writeText("""{"corner":[$items]}""")
+            val imported = BackupManager.importBackupFromUri(app, uri, UserSettings()).second
+            assertEquals(expected, imported?.wheelSlots?.map { it.packageName })
+        } finally {
+            file.delete()
+        }
     }
 
     @Test

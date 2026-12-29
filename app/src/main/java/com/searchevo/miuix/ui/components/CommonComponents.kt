@@ -1,6 +1,5 @@
 package com.searchevo.miuix.ui.components
 
-import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -10,26 +9,29 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,7 +45,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -61,10 +62,14 @@ import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.searchevo.miuix.R
 import com.searchevo.miuix.SearchEvoApp
 import com.searchevo.miuix.data.AppShortcutItem
 import com.searchevo.miuix.data.EdgeTriggerAction
@@ -78,14 +83,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.anim.folmeSpring
+import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.DrawerListHandle
-import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.icon.symbol.Pin
-import top.yukonga.miuix.kmp.icon.symbol.Sort1
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleClip
@@ -94,7 +99,13 @@ import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollVertical
 import kotlin.math.abs
+
+/** One rebound effect for a non-lazy panel, including short content. */
+@Composable
+internal fun Modifier.panelScroll(state: ScrollState = rememberScrollState()): Modifier =
+    overScrollVertical().verticalScroll(state, overscrollEffect = null)
 
 /** Unified optical stroke weight, size tiers, and semantic badge tints for all MIUIX icons. */
 object EvoIcons {
@@ -135,7 +146,7 @@ fun EvoInsertArrowIcon(
     size: Dp = EvoIcons.SizeInline,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier.size(size)) {
+    Canvas(modifier = modifier.size(size).semantics { contentDescription = "填入搜索词" }) {
         val strokePx = this.size.minDimension * 0.095f
         val pad = this.size.minDimension * 0.24f
         val start = Offset(this.size.width - pad, this.size.height - pad)
@@ -212,30 +223,14 @@ fun ReorderModeTogglePill(
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val bgColor = if (isReordering) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.secondaryContainer
-    val fgColor = if (isReordering) MiuixTheme.colorScheme.onPrimary else MiuixTheme.colorScheme.onSecondaryContainer
-    Row(
-        modifier = modifier
-            .squircleClip(10.dp)
-            .squircleBackground(bgColor, 10.dp)
-            .clickable(onClick = onToggle)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        EvoSymbolIcon(
-            symbol = if (isReordering) MiuixIcons.Symbol.Ok else MiuixIcons.Symbol.Sort1,
-            contentDescription = null,
-            tint = fgColor,
-            size = 14.dp,
-        )
-        Text(
-            text = if (isReordering) "完成" else "排序",
-            style = MiuixTheme.textStyles.footnote2,
-            color = fgColor,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
+    TextButton(
+        text = stringResource(if (isReordering) R.string.finish_sorting else R.string.sort_items),
+        onClick = onToggle,
+        modifier = modifier,
+        textStyle = MiuixTheme.textStyles.body2,
+        colors = if (isReordering) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
+        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+    )
 }
 
 /**
@@ -802,41 +797,40 @@ fun EngineItemChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val showIcon = displayMode != ItemDisplayMode.TEXT_ONLY
-    val showText = displayMode != ItemDisplayMode.ICON_ONLY
+    @Composable
+    fun EngineIcon(size: Dp) = AppIconView(
+        packageName = "",
+        fallbackLetter = engine.shortLabel.ifBlank { engine.name },
+        customIconPath = engine.customIconPath,
+        size = size,
+    )
 
-    Box(
+    if (displayMode == ItemDisplayMode.ICON_ONLY) {
+        IconButton(onClick = onClick, modifier = modifier.semantics { contentDescription = engine.name }) {
+            EngineIcon(22.dp)
+        }
+        return
+    }
+    Row(
         modifier = modifier
             .squircleClip(10.dp)
             .squircleBackground(containerColor, 10.dp)
             .clickable(onClick = onClick)
-            .padding(
-                horizontal = if (showText) 11.dp else 8.dp,
-                vertical = 6.dp,
-            ),
-        contentAlignment = Alignment.Center,
+            .sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (showIcon) {
-                AppIconView(
-                    packageName = "",
-                    fallbackLetter = engine.shortLabel.ifBlank { engine.name },
-                    customIconPath = engine.customIconPath,
-                    size = if (showText) 18.dp else 22.dp,
-                )
-            }
-            if (showIcon && showText) {
-                Spacer(Modifier.width(6.dp))
-            }
-            if (showText) {
-                Text(
-                    text = engine.name,
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = contentColor,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+        if (displayMode == ItemDisplayMode.ICON_AND_TEXT) {
+            EngineIcon(18.dp)
+            Spacer(Modifier.width(6.dp))
         }
+        Text(
+            text = engine.name,
+            style = MiuixTheme.textStyles.footnote1,
+            color = contentColor,
+            fontWeight = FontWeight.SemiBold,
+        )
     }
 }
 

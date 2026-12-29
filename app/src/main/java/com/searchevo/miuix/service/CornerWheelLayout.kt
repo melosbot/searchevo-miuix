@@ -1,5 +1,6 @@
 package com.searchevo.miuix.service
 
+import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.service.PieWheelOverlayView.OrbLayout
 import com.searchevo.miuix.service.PieWheelOverlayView.PiePointerZone
 import com.searchevo.miuix.service.PieWheelOverlayView.PointerEvalResult
@@ -33,19 +34,12 @@ internal class CornerWheelLayout(
         val edgeInset = EDGE_INSET_DP * density
         val inset = halfSize + (diameter + INSET_EXTRA_GAP_DP * density) / 2f
 
-        // Keep 4..8 slots strictly in a balanced 2-ring 3 + 5 fan (never spilling into 2+4+2).
+        // Reserve fixed angles for future entries, so adding a slot doesn't move its neighbours.
+        val firstTwo = INNER_RING_CAPACITY + OUTER_RING_CAPACITY
         val ringCapacities = buildList {
-            if (count <= 0) return@buildList
-            if (count <= INNER_RING_CAPACITY) {
-                add(count)
-            } else {
-                add(INNER_RING_CAPACITY)
-                var remaining = count - INNER_RING_CAPACITY
-                while (remaining > 0) {
-                    add(OUTER_RING_CAPACITY)
-                    remaining -= OUTER_RING_CAPACITY
-                }
-            }
+            if (count > 0) add(minOf(count, INNER_RING_CAPACITY))
+            if (count > INNER_RING_CAPACITY) add(OUTER_RING_CAPACITY)
+            if (count > firstTwo) add(WheelSlotItem.MAX_WHEEL_SLOTS - firstTwo)
         }
 
         fun minRadiusFor(capacity: Int, base: Float): Float {
@@ -63,12 +57,14 @@ internal class CornerWheelLayout(
 
         var radius = firstRadius
         ringCapacities.forEachIndexed { ring, capacity ->
-            radius = if (ring == 0) {
-                minRadiusFor(capacity, firstRadius)
-            } else {
-                minRadiusFor(capacity, radius + diameter + radialGap)
+            radius = when (ring) {
+                0 -> minRadiusFor(capacity, firstRadius)
+                1 -> minRadiusFor(capacity, radius + diameter + radialGap)
+                else -> radius + diameter + sameGap
             }
-            val edgeAngle = asin((edgeInset / radius).coerceIn(0f, 0.45f).toDouble())
+            // Keep the third ring around the diagonal, away from the far edges of a phone.
+            val edgeAngle = if (ring == 2) Math.toRadians(17.0)
+            else asin((edgeInset / radius).coerceIn(0f, 0.45f).toDouble())
             val sweep = PI / 2.0 - 2.0 * edgeAngle
             // Leave unused positions empty instead of re-spacing existing targets after an edit.
             repeat(minOf(capacity, count - slots.size)) { position ->
@@ -99,7 +95,19 @@ internal class CornerWheelLayout(
     fun opacity(distance: Float): Float = (distance / revealDistance).coerceIn(0f, 1f)
 
     fun evaluate(orbs: List<OrbLayout>, x: Float, y: Float, distance: Float): PointerEvalResult {
-        val hit = orbs.firstOrNull { abs(x - it.cx) <= halfSize && abs(y - it.cy) <= halfSize }
+        // On a narrow screen two touch boxes can overlap. Resolve by distance, never by slot order.
+        var hit: OrbLayout? = null
+        var best = Float.POSITIVE_INFINITY
+        for (orb in orbs) {
+            val dx = x - orb.cx
+            val dy = y - orb.cy
+            if (abs(dx) > halfSize || abs(dy) > halfSize) continue
+            val distanceSquared = dx * dx + dy * dy
+            if (distanceSquared < best) {
+                best = distanceSquared
+                hit = orb
+            }
+        }
         return when {
             hit != null -> PointerEvalResult(PiePointerZone.SLOT, hit.index)
             distance > minSearchDistance && distance < maxSearchDistance -> PointerEvalResult(PiePointerZone.CENTER_QUICK_SEARCH, -1)

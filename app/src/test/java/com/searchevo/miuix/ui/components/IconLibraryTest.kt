@@ -6,6 +6,7 @@ import com.searchevo.miuix.data.IconStorage
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,12 +22,35 @@ import java.io.File
 class IconLibraryTest {
 
     @Test
-    fun `MiuixIconsCatalog includes all 580 unique symbols and renders crisp PNGs`() = runBlocking {
+    fun `MiuixIconsCatalog caches all 920 rc07 symbols with Chinese and English search terms`() = runBlocking {
         val entries = MiuixIconsCatalog.load()
+        val byId = entries.associateBy { it.id }
+        assertEquals(920, entries.size)
         assertEquals(MiuixIconsCatalog.TOTAL_COUNT, entries.size)
-        assertEquals(MiuixIconsCatalog.TOTAL_COUNT, entries.map { it.id }.toSet().size)
-        assertTrue(entries.all { it.searchBlob.isNotEmpty() && it.searchBlob == it.searchBlob.lowercase() })
+        assertEquals(entries.size, byId.size)
+        assertSame(entries, MiuixIconsCatalog.peekCached())
+        assertSame(entries, MiuixIconsCatalog.load())
 
+        for (entry in entries) {
+            assertEquals(entry.symbol.name, entry.id)
+            assertTrue(entry.id, entry.label.isNotBlank())
+            assertEquals(entry.id, entry.searchBlob.lowercase(), entry.searchBlob)
+            assertTrue(entry.id, entry.id.lowercase() in entry.searchBlob)
+            assertTrue(entry.id, entry.label.lowercase() in entry.searchBlob)
+            assertTrue(entry.id, entry.searchBlob.any { it in '\u4E00'..'\u9FFF' })
+        }
+
+        assertEquals("搜索", entries.first().label)
+        assertTrue("查找" in byId.getValue("Search").searchBlob)
+        assertTrue("指纹密码" in byId.getValue("Fingerprint").searchBlob)
+        assertTrue("二维码" in byId.getValue("QrCode").searchBlob)
+        assertTrue("智能搜索" in byId.getValue("AiSearch").searchBlob)
+        assertTrue("无线" in byId.getValue("WiFiAnomaly").searchBlob)
+    }
+
+    @Test
+    fun `Miuix symbols render with a badge or a transparent background and save as PNGs`() = runBlocking {
+        val entries = MiuixIconsCatalog.load()
         val searchEntry = entries.first { it.id == "Search" }
         val badgeBmp = IconLibraryRenderer.renderMiuixIconToBitmap(
             symbol = searchEntry.symbol,
@@ -37,7 +61,7 @@ class IconLibraryTest {
         assertEquals(128, badgeBmp.height)
 
         val transparentBmp = IconLibraryRenderer.renderMiuixIconToBitmap(
-            symbol = searchEntry.symbol,
+            symbol = entries.first { it.id == "QrCode" }.symbol,
             style = IconBadgeStyle.TRANSPARENT_WHITE,
             sizePx = 128,
         )

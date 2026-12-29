@@ -6,14 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -25,24 +18,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.searchevo.miuix.OverlaySearchActivity
 import com.searchevo.miuix.R
 import com.searchevo.miuix.ScreenContentActivity
 import com.searchevo.miuix.ScreenOcrActivity
 import com.searchevo.miuix.data.ActionRouter
 import com.searchevo.miuix.data.AppShortcutItem
 import com.searchevo.miuix.data.IconStorage
-import com.searchevo.miuix.data.InstalledApp
 import com.searchevo.miuix.data.LocalSearchIndex
-import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.SearchFilterTab
 import com.searchevo.miuix.data.ShortcutLaunchResult
 import com.searchevo.miuix.data.ShortcutType
@@ -54,16 +40,9 @@ import com.searchevo.miuix.data.orderedSearchFilterTabs
 import com.searchevo.miuix.data.sortedEngines
 import com.searchevo.miuix.data.toWheelSlot
 import com.searchevo.miuix.ocr.CopyEvoOcrEngine
-import com.searchevo.miuix.ocr.OnlineOcrEngines
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
-import com.searchevo.miuix.service.EvoAccessibilityService
 import com.searchevo.miuix.ui.components.AppManagerSheet
-import com.searchevo.miuix.ui.components.AppQuickActionSheet
 import com.searchevo.miuix.ui.components.DualFieldCredentialDialog
 import com.searchevo.miuix.ui.components.EngineEditorDialog
-import com.searchevo.miuix.ui.components.EvoIcons
-import com.searchevo.miuix.ui.components.EvoSymbolIcon
 import com.searchevo.miuix.ui.components.IconPickerSheet
 import com.searchevo.miuix.ui.components.ShortcutCreatorSheet
 import com.searchevo.miuix.ui.components.ShortcutEditorDialog
@@ -72,99 +51,26 @@ import com.searchevo.miuix.ui.screens.SearchScreen
 import com.searchevo.miuix.ui.screens.SettingsScreen
 import com.searchevo.miuix.ui.screens.ShortcutsScreen
 import com.searchevo.miuix.ui.screens.ToolsScreen
-import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SnackbarDuration
-import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
-import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
-import top.yukonga.miuix.kmp.glass.GlassIconButton
-import top.yukonga.miuix.kmp.glass.GlassNavigationBar
-import top.yukonga.miuix.kmp.glass.GlassNavigationItem
-import top.yukonga.miuix.kmp.glass.GlassTopAppBar
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.AiScan
-import top.yukonga.miuix.kmp.icon.symbol.Link
-import top.yukonga.miuix.kmp.icon.symbol.Scan
-import top.yukonga.miuix.kmp.icon.symbol.Search
-import top.yukonga.miuix.kmp.icon.symbol.Settings
-import top.yukonga.miuix.kmp.icon.symbol.SmallWindow
-import top.yukonga.miuix.kmp.symbol.toImageVector
-import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 
 @Composable
 fun SearchEvoRoot(
     viewModel: SearchEvoViewModel,
 ) {
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    val isWideWindow = configuration.screenWidthDp >= 840 ||
-        (configuration.screenWidthDp >= 600 && configuration.screenHeightDp.toFloat() / configuration.screenWidthDp.coerceAtLeast(1) < 1.2f)
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    val mainPagerState = rememberPagerState(initialPage = 0, pageCount = { 4 })
-    var isNavigatingMain by remember { mutableStateOf(false) }
-    var mainNavReqId by remember { mutableIntStateOf(0) }
-
-    val scrollBehaviors = listOf(
-        MiuixScrollBehavior(),
-        MiuixScrollBehavior(),
-        MiuixScrollBehavior(),
-        MiuixScrollBehavior(),
-    )
-    val scrollBehavior = scrollBehaviors[selectedTab]
-
-    val backdrop = rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface)
-    // Full-screen backdrop sampling is expensive while the main pager is moving.
-    // Keep the glass surfaces on their cheap fallback for the duration of that motion.
-    val isMainPagerScrolling = mainPagerState.isScrollInProgress
-    val glassSamplingEnabled = settings.enableGlassBlur && !isMainPagerScrolling
-    val activeBackdrop = if (glassSamplingEnabled) backdrop else null
-
-    LaunchedEffect(mainPagerState) {
-        snapshotFlow { mainPagerState.currentPage }
-            .distinctUntilChanged()
-            .collect { page ->
-                if (!isNavigatingMain && selectedTab != page) {
-                    selectedTab = page
-                }
-            }
-    }
-    LaunchedEffect(mainPagerState) {
-        mainPagerState.interactionSource.interactions.collect { interaction ->
-            if (interaction is androidx.compose.foundation.interaction.DragInteraction.Start) {
-                isNavigatingMain = false
-                mainNavReqId++
-            }
-        }
-    }
-
-    val navItems = remember {
-        listOf(
-            GlassNavigationItem(
-                icon = MiuixIcons.Symbol.Search.toImageVector(weight = EvoIcons.Weight),
-                label = "搜索",
-            ),
-            GlassNavigationItem(
-                icon = MiuixIcons.Symbol.Link.toImageVector(weight = EvoIcons.Weight),
-                label = "捷径",
-            ),
-            GlassNavigationItem(
-                icon = MiuixIcons.Symbol.AiScan.toImageVector(weight = EvoIcons.Weight),
-                label = "工具",
-            ),
-            GlassNavigationItem(
-                icon = MiuixIcons.Symbol.Settings.toImageVector(weight = EvoIcons.Weight),
-                label = "设置",
-            ),
-        )
-    }
-
-    val pageTitles = listOf("搜索进化", "引擎与捷径", "效率工具", "设置")
+    val mainPagerState = rememberPagerState(pageCount = { 4 })
+    val selectedTab = mainPagerState.currentPage
+    val activeBackdrop = if (settings.enableGlassBlur && isRuntimeShaderSupported()) rememberLayerBackdrop() else null
     val searchFilterTabs = remember(
         settings.sectionOrder,
         settings.disabledSections,
@@ -177,23 +83,23 @@ fun SearchEvoRoot(
         if (searchState.filter !in searchFilterTabs) viewModel.setFilter(SearchFilterTab.ALL)
     }
 
-    // Modal states (always keep GlassDialog / GlassBottomSheet composed!)
-    var showEngineDialog by remember { mutableStateOf(false) }
-    var editingEngineId by remember { mutableStateOf("") }
+    // One editor at a time. The icon picker suspends its owner without discarding the draft.
+    var panel by rememberSaveable { mutableStateOf<RootPanel?>(null) }
+    var exitingPanel by remember { mutableStateOf<RootPanel?>(null) }
+    var editingEngineId by rememberSaveable { mutableStateOf("") }
     val engineNameState = rememberTextFieldState()
     val engineUrlState = rememberTextFieldState()
     val engineTagState = rememberTextFieldState()
-    var engineIconPathDraft by remember { mutableStateOf("") }
+    var engineIconPathDraft by rememberSaveable { mutableStateOf("") }
 
-    var showShortcutDialog by remember { mutableStateOf(false) }
-    var editingShortcutId by remember { mutableStateOf("") }
-    var shortcutTypeDraft by remember { mutableStateOf(ShortcutType.URI) }
+    var editingShortcutId by rememberSaveable { mutableStateOf("") }
+    var shortcutTypeDraft by rememberSaveable { mutableStateOf(ShortcutType.URI) }
     val shortcutNameState = rememberTextFieldState()
     val shortcutCategoryState = rememberTextFieldState("自定义")
     val shortcutPkgState = rememberTextFieldState()
     val shortcutUriState = rememberTextFieldState()
     val shortcutShellCommandState = rememberTextFieldState()
-    var shortcutIconPathDraft by remember { mutableStateOf("") }
+    var shortcutIconPathDraft by rememberSaveable { mutableStateOf("") }
 
     val uiScope = rememberCoroutineScope()
     fun showNotice(message: String, long: Boolean = false) {
@@ -235,7 +141,20 @@ fun SearchEvoRoot(
     }
 
     var showIconPickerSheet by remember { mutableStateOf(false) }
-    var activeIconTarget by remember { mutableStateOf<RootIconPickTarget?>(null) }
+    var iconRequest by remember { mutableStateOf<IconRequest?>(null) }
+    val activeIconTarget = iconRequest?.target
+
+    fun closePanel(owner: RootPanel): Boolean {
+        if (panel != owner || showIconPickerSheet) return false
+        exitingPanel = owner
+        panel = null
+        iconRequest = null
+        return true
+    }
+
+    fun finishExit(owner: RootPanel) {
+        if (exitingPanel == owner) exitingPanel = null
+    }
 
     fun applyPickedIconPath(target: RootIconPickTarget, path: String) {
         when (target) {
@@ -252,20 +171,26 @@ fun SearchEvoRoot(
         }
     }
 
-    fun iconKeyFor(target: RootIconPickTarget?): String = when (target) {
-        RootIconPickTarget.Engine -> "engine_${editingEngineId.ifBlank { engineNameState.text.toString() }}"
-        RootIconPickTarget.Shortcut -> "shortcut_${editingShortcutId.ifBlank { shortcutNameState.text.toString() }}"
-        is RootIconPickTarget.WheelSlot -> "wheel_${target.slotId}"
-        is RootIconPickTarget.WheelChild -> "wheel_child_${target.childId}"
-        null -> "custom"
+    fun pickIcon(target: RootIconPickTarget) {
+        val key = when (target) {
+            RootIconPickTarget.Engine -> "engine_${editingEngineId.ifBlank { engineNameState.text.toString() }}"
+            RootIconPickTarget.Shortcut -> "shortcut_${editingShortcutId.ifBlank { shortcutNameState.text.toString() }}"
+            is RootIconPickTarget.WheelSlot -> "wheel_${target.slotId}"
+            is RootIconPickTarget.WheelChild -> "wheel_child_${target.childId}"
+        }
+        iconRequest = IconRequest(target, key)
+        showIconPickerSheet = true
     }
 
+    var galleryRequest by remember { mutableStateOf<IconRequest?>(null) }
     val galleryIconPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        val target = activeIconTarget
-        if (uri != null && target != null) {
+        val request = galleryRequest
+        galleryRequest = null
+        if (uri != null && request != null && request === iconRequest) {
             uiScope.launch {
-                val path = IconStorage.saveIconFromUri(context, uri, iconKeyFor(target))
-                if (path != null) applyPickedIconPath(target, path)
+                val path = IconStorage.saveIconFromUri(context, uri, request.key)
+                if (request !== iconRequest) return@launch
+                if (path != null) applyPickedIconPath(request.target, path) else showNotice("无法读取所选图片")
             }
         }
     }
@@ -293,13 +218,7 @@ fun SearchEvoRoot(
         }
     }
 
-    var showAppSheet by remember { mutableStateOf(false) }
-    var selectedAppForSheet by remember { mutableStateOf<InstalledApp?>(null) }
-
-    var showAppManagerSheet by remember { mutableStateOf(false) }
-
-    var showShortcutCreatorSheet by remember { mutableStateOf(false) }
-    var showWheelEditorSheet by remember { mutableStateOf(false) }
+    val appMenu = remember { SearchAppMenuState() }
 
     var ocrModelRevision by remember { mutableIntStateOf(0) }
     val ocrModelZipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -316,111 +235,30 @@ fun SearchEvoRoot(
         }
     }
 
-    var showBaiduOcrDialog by remember { mutableStateOf(false) }
-    val baiduKeyState = rememberTextFieldState()
-    val baiduSecretState = rememberTextFieldState()
-
-    var showXunfeiOcrDialog by remember { mutableStateOf(false) }
-    val xunfeiAppIdState = rememberTextFieldState()
-    val xunfeiApiKeyState = rememberTextFieldState()
-
-    val hasAnyPopup = showEngineDialog || showShortcutDialog || showAppSheet || showAppManagerSheet ||
-        showShortcutCreatorSheet || showWheelEditorSheet || showIconPickerSheet || showBaiduOcrDialog || showXunfeiOcrDialog
+    // The sheet handles Back while shown. A second Back during exit must not leave the page.
+    val hasAnyPopup = panel != null || exitingPanel != null || appMenu.selected != null
+    BackHandler(enabled = exitingPanel != null) {}
 
     BackHandler(enabled = !hasAnyPopup && (selectedTab != 0 || searchState.query.isNotEmpty())) {
         if (selectedTab == 0 && searchState.query.isNotEmpty()) {
             viewModel.setQuery("")
         } else {
-            selectedTab = 0
-            val req = ++mainNavReqId
-            isNavigatingMain = true
-            uiScope.launch {
-                try {
-                    mainPagerState.scrollToPage(0)
-                } finally {
-                    if (mainNavReqId == req) isNavigatingMain = false
-                }
-            }
+            uiScope.launch(start = CoroutineStart.UNDISPATCHED) { mainPagerState.scrollToPage(0) }
         }
     }
 
     Scaffold(
         containerColor = Color.Transparent,
-        snackbarHost = { SnackbarHost(state = snackbarHostState) },
-        topBar = {
-            GlassTopAppBar(
-                title = pageTitles[selectedTab],
-                expandable = !isWideWindow,
-                progressiveBlur = glassSamplingEnabled,
-                backdrop = activeBackdrop,
-                scrollBehavior = scrollBehavior,
-                actions = actions@{
-                    if (selectedTab == 2) return@actions
-                    GlassIconButton(
-                        onClick = { viewModel.launchScanner() },
-                        modifier = Modifier.padding(end = 6.dp),
-                    ) {
-                        EvoSymbolIcon(
-                            symbol = MiuixIcons.Symbol.Scan,
-                            contentDescription = "扫码",
-                            tint = MiuixTheme.colorScheme.onBackground,
-                            size = EvoIcons.SizeGlassTopBar,
-                        )
-                    }
-                    GlassIconButton(
-                        onClick = { ActionRouter.openOverlaySearch(context, delayMs = 0L) },
-                        modifier = Modifier.padding(end = 12.dp),
-                    ) {
-                        EvoSymbolIcon(
-                            symbol = MiuixIcons.Symbol.SmallWindow,
-                            contentDescription = "悬浮快搜",
-                            tint = MiuixTheme.colorScheme.onBackground,
-                            size = EvoIcons.SizeGlassTopBar,
-                        )
-                    }
-                },
-            )
-        },
-        bottomBar = {
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                GlassNavigationBar(
-                    items = navItems,
-                    selectedIndex = selectedTab,
-                    onSelect = { idx ->
-                        selectedTab = idx
-                        val req = ++mainNavReqId
-                        isNavigatingMain = true
-                        uiScope.launch {
-                            try {
-                                mainPagerState.animateScrollToPage(idx)
-                            } finally {
-                                if (mainNavReqId == req) isNavigatingMain = false
-                            }
-                        }
-                    },
-                    backdrop = activeBackdrop,
-                    modifier = Modifier
-                        .padding(horizontal = 36.dp)
-                        .widthIn(max = 286.dp),
-                )
-            }
-        },
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .consumeWindowInsets(innerPadding)
-                .layerBackdrop(backdrop),
-        ) {
-            HorizontalPager(
-                state = mainPagerState,
-                overscrollEffect = null,
-                beyondViewportPageCount = 0,
-                modifier = Modifier.fillMaxSize(),
-            ) { page ->
+        contentWindowInsets = WindowInsets(0),
+    ) { _ ->
+        SearchPageFrame(
+            pager = mainPagerState,
+            pageBackdrop = activeBackdrop,
+            modal = hasAnyPopup,
+            notices = snackbarHostState,
+            onScan = { viewModel.launchScanner() },
+            onQuickSearch = { ActionRouter.openOverlaySearch(context, delayMs = 0L) },
+        ) { page, innerPadding, listState, scrollBehavior ->
             when (page) {
                 0 -> SearchScreen(
                     state = searchState,
@@ -430,7 +268,8 @@ fun SearchEvoRoot(
                     onSelectFilter = viewModel::setFilter,
                     topPadding = innerPadding.calculateTopPadding(),
                     bottomPadding = innerPadding.calculateBottomPadding(),
-                    scrollBehavior = scrollBehaviors[0],
+                    scrollBehavior = scrollBehavior,
+                    listState = listState,
                     onQueryChange = viewModel::setQuery,
                     onShowNotice = { msg -> showNotice(msg) },
                     onLaunchApp = { app ->
@@ -444,18 +283,17 @@ fun SearchEvoRoot(
                             }
                         }
                     },
-                    onLongPressApp = { app ->
-                        selectedAppForSheet = app
-                        showAppSheet = true
-                    },
-                    onOpenAppManager = {
-                        showAppManagerSheet = true
-                    },
+                    onLongPressApp = { app -> if (panel == null) appMenu.open(app) },
+                    onOpenAppManager = { panel = RootPanel.AppManager },
                     onLaunchShortcut = { sc ->
                         viewModel.launchShortcutAsync(sc) { result -> showShortcutResult(sc, result) }
                     },
                     onSearchEngine = viewModel::searchWithEngine,
-                    onOpenUrl = { url -> viewModel.repository.openUrl(url, settings.useCustomTabs) },
+                    onOpenUrl = { url ->
+                        if (!viewModel.repository.openUrl(url, settings.useCustomTabs)) {
+                            showNotice(context.getString(R.string.open_url_failed))
+                        }
+                    },
                     onLaunchCopyDirect = { match ->
                         if (!viewModel.launchCopyDirect(match)) {
                             showNotice("无法打开「${match.appName}」")
@@ -476,7 +314,6 @@ fun SearchEvoRoot(
                         viewModel.repository.copyToClipboard(label, text)
                         showNotice("已复制：$label")
                     },
-                    onOpenQrScan = { viewModel.launchScanner() },
                     onOpenJieba = { text ->
                         context.startActivity(
                             Intent(context, ScreenContentActivity::class.java).apply {
@@ -517,15 +354,17 @@ fun SearchEvoRoot(
                     isScanningShortcuts = searchState.isScanningShortcuts,
                     topPadding = innerPadding.calculateTopPadding(),
                     bottomPadding = innerPadding.calculateBottomPadding(),
-                    scrollBehavior = scrollBehaviors[1],
-                    onOpenWheelEditor = { showWheelEditorSheet = true },
+                    scrollBehavior = scrollBehavior,
+                    listState = listState,
+                    backdrop = activeBackdrop,
+                    onOpenWheelEditor = { panel = RootPanel.Wheel },
                     onAddEngine = {
                         editingEngineId = ""
                         engineNameState.setTextAndPlaceCursorAtEnd("")
                         engineUrlState.setTextAndPlaceCursorAtEnd("https://www.baidu.com/s?wd={query}")
                         engineTagState.setTextAndPlaceCursorAtEnd("")
                         engineIconPathDraft = ""
-                        showEngineDialog = true
+                        panel = RootPanel.Engine
                     },
                     onEditEngine = { eng ->
                         editingEngineId = eng.id
@@ -533,7 +372,7 @@ fun SearchEvoRoot(
                         engineUrlState.setTextAndPlaceCursorAtEnd(eng.urlTemplate)
                         engineTagState.setTextAndPlaceCursorAtEnd(eng.tag)
                         engineIconPathDraft = eng.customIconPath
-                        showEngineDialog = true
+                        panel = RootPanel.Engine
                     },
                     onToggleEngine = { eng, enabled -> viewModel.saveEngine(eng.copy(enabled = enabled)) },
                     onTogglePinEngine = viewModel::togglePinEngine,
@@ -552,7 +391,7 @@ fun SearchEvoRoot(
                         val alreadyExists = settings.wheelSlots.any { it.semanticKey() == candidate.semanticKey() }
                         when {
                             alreadyExists -> showNotice("「${eng.name}」已在扇形轮盘中")
-                            settings.wheelSlots.size >= WheelSlotItem.MAX_WHEEL_SLOTS -> showNotice("轮盘最多 8 个扇区")
+                            settings.wheelSlots.size >= WheelSlotItem.MAX_WHEEL_SLOTS -> showNotice(context.getString(R.string.wheel_limit, WheelSlotItem.MAX_WHEEL_SLOTS))
                             else -> {
                                 viewModel.addWheelSlot(candidate)
                                 showNotice("已将「${eng.name}」加入轮盘（自动搜索剪贴板）")
@@ -563,7 +402,7 @@ fun SearchEvoRoot(
                         viewModel.resetDefaultEngines()
                         showNotice("已恢复默认搜索引擎")
                     },
-                    onOpenShortcutCreator = { showShortcutCreatorSheet = true },
+                    onOpenShortcutCreator = { panel = RootPanel.CreateShortcut },
                     onEditShortcut = { sc ->
                         editingShortcutId = sc.id
                         shortcutTypeDraft = sc.type
@@ -573,7 +412,7 @@ fun SearchEvoRoot(
                         shortcutUriState.setTextAndPlaceCursorAtEnd(sc.uri)
                         shortcutShellCommandState.setTextAndPlaceCursorAtEnd(sc.shellCommand)
                         shortcutIconPathDraft = sc.customIconPath
-                        showShortcutDialog = true
+                        panel = RootPanel.Shortcut
                     },
                     onLaunchShortcut = { sc ->
                         viewModel.launchShortcutAsync(sc) { result -> showShortcutResult(sc, result) }
@@ -585,7 +424,7 @@ fun SearchEvoRoot(
                         val alreadyExists = settings.wheelSlots.any { it.semanticKey() == candidate.semanticKey() }
                         when {
                             alreadyExists -> showNotice("「${sc.name}」已在扇形轮盘中")
-                            settings.wheelSlots.size >= WheelSlotItem.MAX_WHEEL_SLOTS -> showNotice("轮盘最多 8 个扇区，请先打开轮盘编辑器调整")
+                            settings.wheelSlots.size >= WheelSlotItem.MAX_WHEEL_SLOTS -> showNotice(context.getString(R.string.wheel_limit, WheelSlotItem.MAX_WHEEL_SLOTS))
                             else -> {
                                 viewModel.addWheelSlot(candidate)
                                 showNotice("已将「${sc.name}」加入扇形轮盘")
@@ -612,7 +451,8 @@ fun SearchEvoRoot(
                     settings = settings,
                     topPadding = innerPadding.calculateTopPadding(),
                     bottomPadding = innerPadding.calculateBottomPadding(),
-                    scrollBehavior = scrollBehaviors[2],
+                    scrollBehavior = scrollBehavior,
+                    listState = listState,
                     onOpenQrScan = { viewModel.launchScanner() },
                     onOpenOcrGallery = {
                         context.startActivity(Intent(context, ScreenOcrActivity::class.java).setAction(ScreenOcrActivity.ACTION_PICK_IMAGE))
@@ -646,13 +486,10 @@ fun SearchEvoRoot(
                     lastShortcutScanNotice = searchState.lastShortcutScanNotice,
                     topPadding = innerPadding.calculateTopPadding(),
                     bottomPadding = innerPadding.calculateBottomPadding(),
-                    scrollBehavior = scrollBehaviors[3],
+                    scrollBehavior = scrollBehavior,
+                    listState = listState,
                     onSelectTheme = viewModel::setThemeMode,
                     onToggleGlassBlur = viewModel::setEnableGlassBlur,
-                    onSelectOverlayBgBlurMode = viewModel::setOverlayBgBlurMode,
-                    onChangeOverlayBlurRadius = viewModel::setOverlayBlurRadiusDp,
-                    onSelectOverlayBlurPreset = viewModel::setOverlayBlurPreset,
-                    onSelectOverlayStrokeStyle = viewModel::setOverlayStrokeStyle,
                     onTogglePreferXiaomiScanner = viewModel::setPreferXiaomiScanner,
                     onToggleRootBrowserSync = viewModel::setEnableRootBrowserSync,
                     onScanLauncherShortcuts = {
@@ -698,16 +535,14 @@ fun SearchEvoRoot(
                     onSelectWheelDisplayMode = viewModel::setWheelDisplayMode,
                     onChangeGridColumns = viewModel::setAppGridColumns,
                     onChangeHomeAppCount = viewModel::setHomeAppCount,
-                    onOpenAppManager = {
-                        showAppManagerSheet = true
-                    },
+                    onOpenAppManager = { panel = RootPanel.AppManager },
                     appUsageStatus = searchState.appUsageStatus,
                     onOpenUsageAccess = {
                         if (!LocalSearchIndex.openUsageAccessSettings(context)) {
                             showNotice(context.getString(R.string.settings_app_usage_unavailable))
                         }
                     },
-                    onOpenWheelEditor = { showWheelEditorSheet = true },
+                    onOpenWheelEditor = { panel = RootPanel.Wheel },
                     onUpdateEdge = viewModel::updateEdgeConfig,
                     onUpdateOcr = viewModel::updateOcrConfig,
                     ocrModelRevision = ocrModelRevision,
@@ -721,26 +556,16 @@ fun SearchEvoRoot(
                             showNotice("已清除外置导入模型")
                         }
                     },
-                    onOpenBaiduOcrDialog = {
-                        baiduKeyState.setTextAndPlaceCursorAtEnd(settings.ocrConfig.baiduApiKey)
-                        baiduSecretState.setTextAndPlaceCursorAtEnd(settings.ocrConfig.baiduSecretKey)
-                        showBaiduOcrDialog = true
-                    },
-                    onOpenXunfeiOcrDialog = {
-                        xunfeiAppIdState.setTextAndPlaceCursorAtEnd(settings.ocrConfig.xunfeiAppId)
-                        xunfeiApiKeyState.setTextAndPlaceCursorAtEnd(settings.ocrConfig.xunfeiApiKey)
-                        showXunfeiOcrDialog = true
-                    },
+                    onOpenBaiduOcrDialog = { panel = RootPanel.BaiduOcr },
+                    onOpenXunfeiOcrDialog = { panel = RootPanel.XunfeiOcr },
                     onShowNotice = { msg -> showNotice(msg, long = true) },
                 )
             }
-            }
         }
 
-        // === Glass Dialogs & Sheets (outside recorded backdrop!) ===
-
+        // The picker temporarily replaces its editor. Keep the logical session and draft alive.
         EngineEditorDialog(
-            show = showEngineDialog,
+            show = panel == RootPanel.Engine && !showIconPickerSheet,
             editingEngineId = editingEngineId,
             engines = settings.engines,
             backdrop = activeBackdrop,
@@ -749,13 +574,11 @@ fun SearchEvoRoot(
             tagState = engineTagState,
             iconPathDraft = engineIconPathDraft,
             onIconPathChange = { engineIconPathDraft = it },
-            onPickIcon = {
-                activeIconTarget = RootIconPickTarget.Engine
-                showIconPickerSheet = true
-            },
-            onDismiss = { showEngineDialog = false },
+            onPickIcon = { pickIcon(RootIconPickTarget.Engine) },
+            onDismiss = { closePanel(RootPanel.Engine) },
             onDismissFinished = {
-                if (!showEngineDialog) {
+                finishExit(RootPanel.Engine)
+                if (panel != RootPanel.Engine) {
                     editingEngineId = ""
                     engineNameState.setTextAndPlaceCursorAtEnd("")
                     engineUrlState.setTextAndPlaceCursorAtEnd("")
@@ -763,47 +586,51 @@ fun SearchEvoRoot(
                     engineIconPathDraft = ""
                 }
             },
-            onSave = viewModel::saveEngine,
-            onDelete = viewModel::deleteEngine,
+            onSave = { if (closePanel(RootPanel.Engine)) viewModel.saveEngine(it) },
+            onDelete = { if (closePanel(RootPanel.Engine)) viewModel.deleteEngine(it) },
             onShowNotice = ::showNotice,
         )
 
         DualFieldCredentialDialog(
-            show = showBaiduOcrDialog,
+            show = panel == RootPanel.BaiduOcr,
             backdrop = activeBackdrop,
             title = "百度 OCR API 配置",
             summary = "填入百度智能云文字识别应用的 API Key 与 Secret Key",
             firstLabel = "API Key",
             secondLabel = "Secret Key",
-            firstState = baiduKeyState,
-            secondState = baiduSecretState,
-            onDismiss = { showBaiduOcrDialog = false },
+            firstValue = settings.ocrConfig.baiduApiKey,
+            secondValue = settings.ocrConfig.baiduSecretKey,
+            onDismiss = { closePanel(RootPanel.BaiduOcr) },
+            onDismissFinished = { finishExit(RootPanel.BaiduOcr) },
             onSave = { key, secret ->
-                viewModel.updateOcrConfig { it.copy(baiduApiKey = key, baiduSecretKey = secret) }
-                showBaiduOcrDialog = false
-                showNotice("已保存百度 OCR 密钥")
+                if (closePanel(RootPanel.BaiduOcr)) {
+                    viewModel.updateOcrConfig { it.copy(baiduApiKey = key, baiduSecretKey = secret) }
+                    showNotice("已保存百度 OCR 密钥")
+                }
             },
         )
 
         DualFieldCredentialDialog(
-            show = showXunfeiOcrDialog,
+            show = panel == RootPanel.XunfeiOcr,
             backdrop = activeBackdrop,
             title = "讯飞 OCR API 配置",
             summary = "填入讯飞开放平台印刷文字识别服务的 AppID 与 APIKey",
             firstLabel = "AppID",
             secondLabel = "APIKey",
-            firstState = xunfeiAppIdState,
-            secondState = xunfeiApiKeyState,
-            onDismiss = { showXunfeiOcrDialog = false },
+            firstValue = settings.ocrConfig.xunfeiAppId,
+            secondValue = settings.ocrConfig.xunfeiApiKey,
+            onDismiss = { closePanel(RootPanel.XunfeiOcr) },
+            onDismissFinished = { finishExit(RootPanel.XunfeiOcr) },
             onSave = { appId, apiKey ->
-                viewModel.updateOcrConfig { it.copy(xunfeiAppId = appId, xunfeiApiKey = apiKey) }
-                showXunfeiOcrDialog = false
-                showNotice("已保存讯飞 OCR 密钥")
+                if (closePanel(RootPanel.XunfeiOcr)) {
+                    viewModel.updateOcrConfig { it.copy(xunfeiAppId = appId, xunfeiApiKey = apiKey) }
+                    showNotice("已保存讯飞 OCR 密钥")
+                }
             },
         )
 
         ShortcutEditorDialog(
-            show = showShortcutDialog,
+            show = panel == RootPanel.Shortcut && !showIconPickerSheet,
             editingShortcutId = editingShortcutId,
             backdrop = activeBackdrop,
             shortcutType = shortcutTypeDraft,
@@ -815,13 +642,11 @@ fun SearchEvoRoot(
             shellCommandState = shortcutShellCommandState,
             iconPathDraft = shortcutIconPathDraft,
             onIconPathChange = { shortcutIconPathDraft = it },
-            onPickIcon = {
-                activeIconTarget = RootIconPickTarget.Shortcut
-                showIconPickerSheet = true
-            },
-            onDismiss = { showShortcutDialog = false },
+            onPickIcon = { pickIcon(RootIconPickTarget.Shortcut) },
+            onDismiss = { closePanel(RootPanel.Shortcut) },
             onDismissFinished = {
-                if (!showShortcutDialog) {
+                finishExit(RootPanel.Shortcut)
+                if (panel != RootPanel.Shortcut) {
                     editingShortcutId = ""
                     shortcutTypeDraft = ShortcutType.URI
                     shortcutNameState.setTextAndPlaceCursorAtEnd("")
@@ -832,57 +657,29 @@ fun SearchEvoRoot(
                     shortcutIconPathDraft = ""
                 }
             },
-            onSave = viewModel::saveShortcut,
-            onDelete = viewModel::deleteShortcut,
+            onSave = { if (closePanel(RootPanel.Shortcut)) viewModel.saveShortcut(it) },
+            onDelete = { if (closePanel(RootPanel.Shortcut)) viewModel.deleteShortcut(it) },
             onShowNotice = ::showNotice,
         )
 
-        AppQuickActionSheet(
-            show = showAppSheet,
-            app = selectedAppForSheet?.let { selected ->
-                searchState.allAppsIncludingHidden.firstOrNull { it.packageName == selected.packageName } ?: selected
-            },
-            appUsageStatus = searchState.appUsageStatus,
-            shortcuts = settings.shortcuts,
-            wheelSlotCount = settings.wheelSlots.size,
+        SearchAppMenu(
+            menu = appMenu,
+            viewModel = viewModel,
+            searchState = searchState,
+            settings = settings,
             backdrop = activeBackdrop,
-            onDismiss = { showAppSheet = false },
-            onDismissFinished = { if (!showAppSheet) selectedAppForSheet = null },
             onLaunchShortcut = { sc ->
                 viewModel.launchShortcutAsync(sc) { result -> showShortcutResult(sc, result) }
             },
-            onTogglePin = { app -> viewModel.togglePinApp(app.packageName) },
-            onToggleHide = { app -> viewModel.toggleHideApp(app.packageName) },
-            onAddToWheel = viewModel::addWheelSlot,
-            onToggleFreeze = { app ->
-                if (app.isFrozen) {
-                    viewModel.launchApp(app.packageName) { launched, _ ->
-                        showNotice(
-                            if (launched) "已解冻并打开「${app.label}」" else "解冻失败：请授权 Root 或 Shizuku",
-                        )
-                    }
-                } else {
-                    viewModel.toggleFreezeApp(app.packageName, currentlyFrozen = false) { ok ->
-                        showNotice(
-                            if (ok) "已通过 Root 冻结「${app.label}」" else "冻结失败：请授予 Root 权限",
-                        )
-                    }
-                }
-            },
-            onLaunchFreeform = { app ->
-                viewModel.launchAppInFreeform(app.packageName) { launched ->
-                    if (!launched) showNotice("无法启动「${app.label}」")
-                }
-            },
-            onOpenDetails = { app -> viewModel.repository.openAppDetails(app.packageName) },
             onShowNotice = ::showNotice,
         )
 
         AppManagerSheet(
-            show = showAppManagerSheet,
+            show = panel == RootPanel.AppManager,
             allApps = searchState.allAppsIncludingHidden,
             backdrop = activeBackdrop,
-            onDismiss = { showAppManagerSheet = false },
+            onDismiss = { closePanel(RootPanel.AppManager) },
+            onDismissFinished = { finishExit(RootPanel.AppManager) },
             onTogglePinApp = viewModel::togglePinApp,
             onToggleHideApp = viewModel::toggleHideApp,
             onCommitPinnedAppsOrder = viewModel::setPinnedAppOrder,
@@ -890,10 +687,11 @@ fun SearchEvoRoot(
 
         // Visual 2-mode Shortcut Creator Sheet (Open Webpage / Root Shell)
         ShortcutCreatorSheet(
-            show = showShortcutCreatorSheet,
+            show = panel == RootPanel.CreateShortcut,
             backdrop = activeBackdrop,
-            onDismiss = { showShortcutCreatorSheet = false },
-            onAddShortcut = viewModel::saveShortcut,
+            onDismiss = { closePanel(RootPanel.CreateShortcut) },
+            onDismissFinished = { finishExit(RootPanel.CreateShortcut) },
+            onAddShortcut = { if (closePanel(RootPanel.CreateShortcut)) viewModel.saveShortcut(it) },
             onTestShortcut = { shortcut ->
                 viewModel.launchShortcutAsync(shortcut, recordUse = false) { result ->
                     showShortcutResult(shortcut, result)
@@ -904,7 +702,7 @@ fun SearchEvoRoot(
 
         // Radial Pie Wheel Editor Sheet
         WheelEditorSheet(
-            show = showWheelEditorSheet,
+            show = panel == RootPanel.Wheel && !showIconPickerSheet,
             backdrop = activeBackdrop,
             slots = settings.wheelSlots,
             engines = remember(settings.engines, settings.pinnedEngineIds, settings.engineUsageCounts) {
@@ -912,20 +710,19 @@ fun SearchEvoRoot(
             },
             allApps = searchState.allAppsIncludingHidden,
             shortcuts = settings.shortcuts,
-            onDismiss = { showWheelEditorSheet = false },
+            onDismiss = { closePanel(RootPanel.Wheel) },
+            onDismissFinished = { finishExit(RootPanel.Wheel) },
             onAddSlot = viewModel::addWheelSlot,
             onRemoveSlot = viewModel::removeWheelSlot,
             onCommitSlotsOrder = viewModel::setWheelSlotsOrder,
             onRequestSlotIcon = { slot ->
-                activeIconTarget = RootIconPickTarget.WheelSlot(slot.id, slot.customIconPath.isNotBlank())
-                showIconPickerSheet = true
+                pickIcon(RootIconPickTarget.WheelSlot(slot.id, slot.customIconPath.isNotBlank()))
             },
             onAddChild = viewModel::addWheelChild,
             onRemoveChild = viewModel::removeWheelChild,
             onCommitChildrenOrder = viewModel::setWheelChildrenOrder,
             onRequestChildIcon = { parentId, child ->
-                activeIconTarget = RootIconPickTarget.WheelChild(parentId, child.id, child.customIconPath.isNotBlank())
-                showIconPickerSheet = true
+                pickIcon(RootIconPickTarget.WheelChild(parentId, child.id, child.customIconPath.isNotBlank()))
             },
             onResetDefault = viewModel::resetDefaultWheelSlots,
             onShowNotice = { msg -> showNotice(msg) },
@@ -942,10 +739,11 @@ fun SearchEvoRoot(
         IconPickerSheet(
             show = showIconPickerSheet,
             backdrop = activeBackdrop,
-            iconStorageKey = iconKeyFor(activeIconTarget),
+            iconStorageKey = iconRequest?.key ?: "custom",
             hasCustomIcon = currentIconHasCustom,
             onDismiss = { showIconPickerSheet = false },
             onPickFromGallery = {
+                galleryRequest = iconRequest
                 galleryIconPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             },
             onResetDefault = {
@@ -957,6 +755,10 @@ fun SearchEvoRoot(
         )
     }
 }
+
+private enum class RootPanel { AppManager, Engine, Shortcut, CreateShortcut, Wheel, BaiduOcr, XunfeiOcr }
+
+private class IconRequest(val target: RootIconPickTarget, val key: String)
 
 private sealed interface RootIconPickTarget {
     data object Engine : RootIconPickTarget

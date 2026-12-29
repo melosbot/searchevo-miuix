@@ -25,7 +25,6 @@ import com.searchevo.miuix.OverlaySearchActivity
 import com.searchevo.miuix.ScreenContentActivity
 import com.searchevo.miuix.ScreenOcrActivity
 import com.searchevo.miuix.SearchEvoApp
-import com.searchevo.miuix.data.OverlayBackgroundBlurMode
 import com.searchevo.miuix.data.toFloatingGlassStyle
 import com.searchevo.miuix.ocr.CopyEvoOcrEngine
 import com.searchevo.miuix.ocr.OcrTextBlock
@@ -42,6 +41,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 
 class EvoAccessibilityService : AccessibilityService() {
 
@@ -292,18 +292,15 @@ class EvoAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Captures a single live screen frame so [OverlaySearchActivity] can render genuine MIUIX
-     * `Modifier.glassPanel` / `Modifier.textureBlur` AGSL Liquid Glass identical to `GlassNavigationBar`.
-     * Bounded by a 160ms fallback so Quick Search always opens instantaneously even if rate-limited.
-     * Skips screenshot capture completely when glass blur is disabled or background blur mode is NONE.
+     * Only capture a frame when the Miuix surfaces can sample it. After 160 ms, open
+     * with the components' opaque backgrounds rather than waiting for the screenshot.
      */
     fun captureScreenAndOpenOverlaySearch(delayMs: Long = 24L) {
         val launchIntent = Intent(this, OverlaySearchActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         val snap = SearchEvoApp.instance.settingsStore.currentSnapshot()
-        val needsScreenshot = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-            (snap == null || (snap.enableGlassBlur && snap.overlayBgBlurMode != OverlayBackgroundBlurMode.NONE))
+        val needsScreenshot = isRuntimeShaderSupported() && snap?.enableGlassBlur == true
         if (!needsScreenshot) {
             HyperGlassHelper.setPendingOverlayScreenshot(null)
             runCatching { startActivity(launchIntent) }

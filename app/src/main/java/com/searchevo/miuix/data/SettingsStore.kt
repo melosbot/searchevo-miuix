@@ -322,15 +322,6 @@ class SettingsStore(private val context: Context) {
     suspend fun setUseCustomTabs(enabled: Boolean) = update { it.copy(useCustomTabs = enabled) }
     suspend fun setEnterOpensFirstResult(enabled: Boolean) = update { it.copy(enterOpensFirstResult = enabled) }
     suspend fun setExitAfterCopy(enabled: Boolean) = update { it.copy(exitAfterCopy = enabled) }
-    suspend fun setOverlayBgBlurMode(mode: OverlayBackgroundBlurMode) = update {
-        it.copy(
-            overlayBgBlurMode = mode,
-            overlayFullScreenBlur = mode == OverlayBackgroundBlurMode.FULL_SCREEN,
-        )
-    }
-    suspend fun setOverlayBlurRadiusDp(radiusDp: Int) = update { it.copy(overlayBlurRadiusDp = radiusDp.coerceIn(10, 80)) }
-    suspend fun setOverlayBlurPreset(preset: OverlayBlurPreset) = update { it.copy(overlayBlurPreset = preset) }
-    suspend fun setOverlayStrokeStyle(style: OverlayStrokeStyle) = update { it.copy(overlayStrokeStyle = style) }
     suspend fun setPreferXiaomiScanner(enabled: Boolean) = update { it.copy(preferXiaomiScanner = enabled) }
     suspend fun setEnableRootBrowserSync(enabled: Boolean) = update { it.copy(enableRootBrowserSync = enabled) }
     suspend fun setLastBrowserSyncTime(ts: Long) = update { it.copy(lastBrowserSyncTime = ts) }

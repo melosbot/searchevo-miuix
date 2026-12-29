@@ -34,7 +34,6 @@ data class CopyDirectMatch(
     val appName: String,
     val packageName: String,
     val intent: Intent,
-    val sourceText: String,
 )
 
 /**
@@ -46,18 +45,28 @@ object CopyDirectEngine {
     const val MAX_INPUT_LENGTH = 4096
 
     private val webUrlRegex = Regex(
-        """https?://[^\s<>"“”‘’\p{IsHan}，。！？；：、（）【】]+""",
+        """https?://[^\s\p{Z}<>"`“”‘’，。！？；：、（）【】《》「」]+""",
         RegexOption.IGNORE_CASE,
     )
+    // A share code can run straight into Chinese instructions, e.g. /Ab12复制打开.
+    // Keep Chinese path segments and query values starting after '/' or '='.
+    private val attachedProse = Regex("""(?<=[A-Za-z0-9])\p{IsHan}""")
     private val placeholderRegex = Regex("""\$\{([^}]+)\}""")
 
-    fun extractUrls(text: String): List<String> = webUrlRegex.findAll(text)
-        .mapNotNull { cleanUrl(it.value) }
-        .toList()
-
-    private fun cleanUrl(raw: String): String? {
-        if (raw.endsWith("...") || raw.endsWith('…')) return null
-        return raw.trimEnd('.', ',', ';', '!', '?', ')', ']').takeIf { it.isNotEmpty() }
+    // Stop at the first usable link for the clipboard, but let app rules inspect all links.
+    fun extractUrls(text: String): Sequence<String> = webUrlRegex.findAll(text).mapNotNull { match ->
+        val token = match.value
+        val end = attachedProse.find(token)?.range?.first ?: token.length
+        var url = token.substring(0, end).trimEnd('\'', ',', ';', '!', '?')
+        if (url.endsWith("...")) return@mapNotNull null
+        url = url.trimEnd('.')
+        // Remove prose wrappers, but preserve balanced path parentheses and IPv6 hosts.
+        if (url.endsWith(']') && '[' !in url) url = url.dropLast(1)
+        if (url.endsWith(')')) {
+            val extra = url.count { it == ')' } - url.count { it == '(' }
+            if (extra > 0) url = url.dropLast(minOf(extra, url.takeLastWhile { it == ')' }.length))
+        }
+        url.takeUnless { it.endsWith("...") || it.endsWith('…') }
     }
 
     fun matchCandidates(
@@ -66,7 +75,7 @@ object CopyDirectEngine {
     ): Sequence<CopyDirectCandidate> = sequence {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || trimmed.length > MAX_INPUT_LENGTH) return@sequence
-        val urls = extractUrls(trimmed)
+        val urls = extractUrls(trimmed).toList()
         val hasHttpUrl = urls.isNotEmpty()
 
         for (rule in rules) {

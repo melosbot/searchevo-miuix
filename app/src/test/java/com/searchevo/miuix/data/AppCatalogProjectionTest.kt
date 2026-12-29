@@ -39,6 +39,21 @@ class AppCatalogProjectionTest {
     }
 
     @Test
+    fun `instant matching keeps exact name and package ahead of pins and excludes hidden apps`() {
+        val raw = listOf(
+            RawInstalledApp("pkg.exact", "Bank", "bank", "bank", false),
+            RawInstalledApp("pkg.pin", "Banking", "banking", "banking", false),
+            RawInstalledApp("pkg.frequent", "Bank 2", "bank2", "bank2", false),
+            RawInstalledApp("pkg.hidden", "Bank", "bank", "bank", false),
+        )
+        val index = AppSearchIndex(raw, listOf("pkg.pin"), setOf("pkg.hidden"), mapOf("pkg.frequent" to 90), AppUsageSnapshot())
+        assertEquals(listOf("pkg.exact", "pkg.pin", "pkg.frequent"), index.search(" BANK ").map { it.packageName })
+        assertEquals("Bank 2", index.search("PKG.FREQUENT").single().label)
+        assertEquals(listOf("pkg.pin", "pkg.frequent", "pkg.exact"), index.search("").map { it.packageName })
+        assertEquals(emptyList<InstalledApp>(), index.search("hidden"))
+    }
+
+    @Test
     fun `updating usageCounts reprojects cached raw catalog without rescanning`() {
         val raw = listOf(
             RawInstalledApp("pkg.one", "One", "one", "o", isFrozen = false),

@@ -7,7 +7,6 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -24,9 +23,6 @@ import android.widget.Toast
 import com.searchevo.miuix.ConfirmFreezeActivity
 import com.searchevo.miuix.MainActivity
 import com.searchevo.miuix.OverlaySearchActivity
-import com.searchevo.miuix.QrScanActivity
-import com.searchevo.miuix.ScreenContentActivity
-import com.searchevo.miuix.ScreenOcrActivity
 import com.searchevo.miuix.SearchEvoApp
 import com.searchevo.miuix.data.ActionRouter
 import com.searchevo.miuix.data.AppShortcutItem
@@ -36,7 +32,6 @@ import com.searchevo.miuix.data.EdgeTriggerMode
 import com.searchevo.miuix.data.FloatingGlassStyle
 import com.searchevo.miuix.data.ItemDisplayMode
 import com.searchevo.miuix.data.OcrEngineOption
-import com.searchevo.miuix.data.OverlayBackgroundBlurMode
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.ShortcutLaunchResult
 import com.searchevo.miuix.data.ShortcutType
@@ -227,9 +222,7 @@ class EdgeHandleController(
             glassStyle = lastGlassStyle,
             screenBounds = screenBounds,
         )
-        val useBlur = lastGlassStyle.enableGlassBlur &&
-            lastGlassStyle.bgBlurMode != OverlayBackgroundBlurMode.NONE &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        val useBlur = lastGlassStyle.enableGlassBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
         val wheelFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -250,7 +243,7 @@ class EdgeHandleController(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setFitInsetsTypes(0)
             }
-            if (useBlur && cornerBounds == null) blurBehindRadius = maxBlurRadius()
+            if (useBlur && cornerBounds == null) blurBehindRadius = wheel.windowBlurRadiusPx
         }
         return runCatching {
             windowManager.addView(wheel, params)
@@ -258,14 +251,11 @@ class EdgeHandleController(
         }.getOrNull()
     }
 
-    private fun maxBlurRadius(): Int =
-        (lastGlassStyle.blurRadiusDp.coerceIn(10, 80) * context.resources.displayMetrics.density * 0.45f).toInt().coerceIn(8, 120)
-
     private fun syncCornerBlur(wheel: PieWheelOverlayView) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val params = wheel.layoutParams as WindowManager.LayoutParams
         if (params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND == 0) return
-        val radius = (maxBlurRadius() * wheel.alpha).roundToInt()
+        val radius = (wheel.windowBlurRadiusPx * wheel.alpha).roundToInt()
         if (radius == params.blurBehindRadius) return
         params.blurBehindRadius = radius
         runCatching { windowManager.updateViewLayout(wheel, params) }

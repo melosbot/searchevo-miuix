@@ -16,6 +16,8 @@ import android.util.Size
 import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -39,24 +41,27 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -68,7 +73,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -76,8 +80,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -95,9 +103,11 @@ import com.searchevo.miuix.data.ParsedQrResult
 import com.searchevo.miuix.data.QrCodeClassifier
 import com.searchevo.miuix.data.QrContentType
 import com.searchevo.miuix.data.UserSettings
-import com.searchevo.miuix.ui.theme.SearchEvoTheme
+import com.searchevo.miuix.ui.behindModal
 import com.searchevo.miuix.ui.components.EvoIcons
 import com.searchevo.miuix.ui.components.EvoSymbolIcon
+import com.searchevo.miuix.ui.components.panelScroll
+import com.searchevo.miuix.ui.theme.SearchEvoTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,8 +116,6 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.blur.layerBackdrop
-import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import top.yukonga.miuix.kmp.glass.GlassCard
 import top.yukonga.miuix.kmp.glass.GlassIconButton
@@ -124,13 +132,12 @@ class QrScanActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(android.graphics.Color.BLACK))
 
         setContent {
             val settings by SearchEvoApp.instance.settingsStore.settingsFlow.collectAsStateWithLifecycle(initialValue = UserSettings())
             SearchEvoTheme(themeMode = settings.themeMode, syncSystemBars = false) {
                 QrScannerScreen(
-                    enableGlassBlur = settings.enableGlassBlur,
                     onOpenAlipay = { raw ->
                         val ok = QrCodeClassifier.openInAlipay(this, raw)
                         if (!ok) {
@@ -139,6 +146,7 @@ class QrScanActivity : ComponentActivity() {
                         } else {
                             finish()
                         }
+                        ok
                     },
                     onOpenWeChat = { raw ->
                         val (ok, usedScanner) = QrCodeClassifier.openInWeChat(this, raw)
@@ -150,16 +158,19 @@ class QrScanActivity : ComponentActivity() {
                             }
                             finish()
                         }
+                        ok
                     },
                     onOpenUrl = { url ->
-                        SearchEvoApp.instance.searchRepository.openUrl(url)
-                        finish()
+                        if (SearchEvoApp.instance.searchRepository.openUrl(url, settings.useCustomTabs)) finish()
+                        else Toast.makeText(this, R.string.open_url_failed, Toast.LENGTH_SHORT).show()
                     },
                     onSearchText = { text ->
-                        val engine = settings.engines.firstOrNull { it.enabled } ?: settings.engines.first()
-                        lifecycleScope.launch {
-                            SearchEvoApp.instance.searchRepository.searchWithEngine(engine, text)
-                            finish()
+                        val engine = settings.engines.firstOrNull { it.enabled }
+                        if (engine == null) {
+                            Toast.makeText(this, R.string.window_qr_no_engine, Toast.LENGTH_SHORT).show()
+                        } else lifecycleScope.launch {
+                            if (SearchEvoApp.instance.searchRepository.searchWithEngine(engine, text)) finish()
+                            else Toast.makeText(this@QrScanActivity, R.string.open_url_failed, Toast.LENGTH_SHORT).show()
                         }
                     },
                     onCopy = { label, text ->
@@ -187,9 +198,8 @@ class QrScanActivity : ComponentActivity() {
 
 @Composable
 private fun QrScannerScreen(
-    enableGlassBlur: Boolean,
-    onOpenAlipay: (String) -> Unit,
-    onOpenWeChat: (String) -> Unit,
+    onOpenAlipay: (String) -> Boolean,
+    onOpenWeChat: (String) -> Boolean,
     onOpenUrl: (String) -> Unit,
     onSearchText: (String) -> Unit,
     onCopy: (String, String) -> Unit,
@@ -223,21 +233,22 @@ private fun QrScannerScreen(
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val analyzerPaused = remember { AtomicBoolean(false) }
+    val focusManager = LocalFocusManager.current
 
-    LaunchedEffect(showSheet) {
-        analyzerPaused.set(showSheet)
-    }
-
+    BackHandler(enabled = scannedResult != null && !showSheet) {}
     val handleDecoded: (String, String) -> Unit = { text, format ->
-        if (!showSheet) {
+        // Claim the result before an external launch: frames already posted can otherwise open it twice.
+        if (analyzerPaused.compareAndSet(false, true)) {
             vibrateOnDecode(context)
             val parsed = QrCodeClassifier.classify(text, format)
-            scannedResult = parsed
-            if (autoOpenPayApp && parsed.type == QrContentType.ALIPAY && alipayInstalled) {
-                onOpenAlipay(parsed.rawText)
-            } else if (autoOpenPayApp && parsed.type == QrContentType.WECHAT && wechatInstalled) {
-                onOpenWeChat(parsed.rawText)
-            } else {
+            val launched = autoOpenPayApp && when (parsed.type) {
+                QrContentType.ALIPAY -> alipayInstalled && onOpenAlipay(parsed.rawText)
+                QrContentType.WECHAT -> wechatInstalled && onOpenWeChat(parsed.rawText)
+                else -> false
+            }
+            if (!launched) {
+                focusManager.clearFocus()
+                scannedResult = parsed
                 showSheet = true
             }
         }
@@ -271,17 +282,12 @@ private fun QrScannerScreen(
         }
     }
 
-    val backdrop = rememberLayerBackdrop(backgroundColor = Color.Black)
-    val activeBackdrop = if (enableGlassBlur) backdrop else null
-
     Scaffold(containerColor = Color.Black) { _ ->
-        Box(modifier = Modifier.fillMaxSize()) {
-            // Recorded camera layer for Glass overlays
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .layerBackdrop(backdrop),
-            ) {
+        Box(
+            modifier = Modifier.fillMaxSize().behindModal(scannedResult != null),
+        ) {
+            // PreviewView can render to a separate SurfaceView. Never sample it as a Compose backdrop.
+            Box(Modifier.matchParentSize()) {
                 if (hasCameraPermission) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
@@ -340,206 +346,140 @@ private fun QrScannerScreen(
                             previewView
                         },
                     )
-                } else {
-                    Card(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(24.dp),
+                }
+            }
+
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(Color.Black)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlassIconButton(onClick = onBack, fill = Color.Black, size = 48.dp, shadow = null) {
+                        EvoSymbolIcon(
+                            symbol = MiuixIcons.Symbol.Back,
+                            contentDescription = "返回",
+                            tint = Color.White,
+                            size = EvoIcons.SizeGlassTopBar,
+                        )
+                    }
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = stringResource(R.string.qr_scan_title),
+                            style = MiuixTheme.textStyles.headline2,
+                            color = Color.White,
+                        )
+                        if (hasCameraPermission) {
+                            Text(
+                                text = stringResource(R.string.window_qr_focus),
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                    GlassIconButton(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        fill = Color.Black,
+                        size = 48.dp,
+                        shadow = null,
                     ) {
-                        Column(
-                            modifier = Modifier.padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        EvoSymbolIcon(
+                            symbol = MiuixIcons.Symbol.Album1,
+                            contentDescription = "从相册选图识别",
+                            tint = Color.White,
+                            size = EvoIcons.SizeGlassTopBar,
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .padding(12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!hasCameraPermission) {
+                        Card(
+                            modifier = Modifier.widthIn(max = 480.dp)
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)),
                         ) {
-                            Text(
-                                text = "需要相机权限以使用专业离线扫码",
-                                style = MiuixTheme.textStyles.title4,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = "支持支付宝、微信、聚合收款码、Wi-Fi 码与商品条码，本地 ZXing 识别，也可以直接从相册选图识别。",
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(
+                                modifier = Modifier.panelScroll().padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.window_qr_camera),
+                                    style = MiuixTheme.textStyles.title4,
+                                )
+                                Text(
+                                    text = stringResource(R.string.window_qr_camera_hint),
+                                    style = MiuixTheme.textStyles.body2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
                                 TextButton(
                                     text = "授予相机权限",
                                     onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                                     colors = ButtonDefaults.textButtonColorsPrimary(),
-                                )
-                                TextButton(
-                                    text = "从相册识码",
-                                    onClick = {
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                         }
-                    }
-                }
-            }
-
-            // Animated professional viewfinder frame (paused while result sheet is shown)
-            if (hasCameraPermission && !showSheet) {
-                ScannerViewfinderOverlay(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(258.dp),
-                )
-            }
-
-            // Top Glass Action Bar (outside recorded backdrop)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                GlassIconButton(
-                    onClick = onBack,
-                    backdrop = activeBackdrop,
-                    fill = Color.Black.copy(alpha = 0.42f),
-                ) {
-                    EvoSymbolIcon(
-                        symbol = MiuixIcons.Symbol.Back,
-                        contentDescription = "返回",
-                        tint = Color.White,
-                        size = EvoIcons.SizeNav,
-                    )
-                }
-
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "专业扫码",
-                        style = MiuixTheme.textStyles.headline2,
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "支持支付宝 / 微信 / 聚合码 · 点击画面对焦",
-                        style = MiuixTheme.textStyles.footnote2,
-                        color = Color.White.copy(alpha = 0.78f),
-                    )
-                }
-
-                GlassIconButton(
-                    onClick = {
-                        photoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    } else if (scannedResult == null) {
+                        ScannerViewfinderOverlay(
+                            modifier = Modifier.sizeIn(maxWidth = 258.dp, maxHeight = 258.dp).aspectRatio(1f),
                         )
-                    },
-                    backdrop = activeBackdrop,
-                    fill = Color.Black.copy(alpha = 0.42f),
-                ) {
-                    EvoSymbolIcon(
-                        symbol = MiuixIcons.Symbol.Album1,
-                        contentDescription = "从相册选图识别",
-                        tint = Color.White,
-                        size = EvoIcons.SizeNav,
-                    )
+                    }
                 }
-            }
 
-            // Bottom floating controls: Zoom pills + Auto-open pay toggle + Flashlight
-            if (hasCameraPermission) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    // Zoom ratio selector (great for distant Alipay/WeChat payment QR codes)
-                    Row(
+                if (hasCameraPermission) {
+                    Column(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.48f))
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                            .padding(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        listOf(1f to "1x", 2f to "2x", 3f to "3x").forEach { (ratio, label) ->
-                            val selected = zoomRatio == ratio
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (selected) MiuixTheme.colorScheme.primary else Color.Transparent)
-                                    .clickable {
-                                        zoomRatio = ratio
-                                        cameraRef?.cameraControl?.setZoomRatio(ratio)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MiuixTheme.textStyles.footnote1,
-                                    color = Color.White,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                )
+                        Row(
+                            modifier = Modifier.background(Color.Black, CircleShape).padding(4.dp).selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(1f to "1x", 2f to "2x", 3f to "3x").forEach { (ratio, label) ->
+                                ScannerToggle(label, zoomRatio == ratio) {
+                                    zoomRatio = ratio
+                                    cameraRef?.cameraControl?.setZoomRatio(ratio)
+                                }
                             }
                         }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        GlassIconButton(
-                            onClick = {
-                                val next = !torchEnabled
-                                torchEnabled = next
-                                cameraRef?.cameraControl?.enableTorch(next)
-                            },
-                            backdrop = activeBackdrop,
-                            fill = if (torchEnabled) MiuixTheme.colorScheme.primary.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.45f),
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            EvoSymbolIcon(
-                                symbol = MiuixIcons.Symbol.Flashlight,
-                                contentDescription = "手电筒",
-                                tint = Color.White,
-                                size = EvoIcons.SizeNav,
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(
-                                    if (autoOpenPayApp) MiuixTheme.colorScheme.primary.copy(alpha = 0.9f)
-                                    else Color.Black.copy(alpha = 0.52f)
+                            GlassIconButton(
+                                onClick = {
+                                    val next = !torchEnabled
+                                    torchEnabled = next
+                                    cameraRef?.cameraControl?.enableTorch(next)
+                                },
+                                modifier = Modifier.semantics { selected = torchEnabled },
+                                fill = if (torchEnabled) Color.White else Color.Black,
+                                size = 48.dp,
+                            ) {
+                                EvoSymbolIcon(
+                                    symbol = MiuixIcons.Symbol.Flashlight,
+                                    contentDescription = "手电筒",
+                                    tint = if (torchEnabled) Color.Black else Color.White,
+                                    size = EvoIcons.SizeNav,
                                 )
-                                .clickable { autoOpenPayApp = !autoOpenPayApp }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                        ) {
-                            Text(
-                                text = if (autoOpenPayApp) "扫到支付码自动直达：开" else "扫到支付码自动直达：关",
-                                style = MiuixTheme.textStyles.footnote1,
-                                color = Color.White,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-
-                        GlassIconButton(
-                            onClick = {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            backdrop = activeBackdrop,
-                            fill = Color.Black.copy(alpha = 0.45f),
-                        ) {
-                            EvoSymbolIcon(
-                                symbol = MiuixIcons.Symbol.Album1,
-                                contentDescription = "相册",
-                                tint = Color.White,
-                                size = EvoIcons.SizeNav,
-                            )
+                            }
+                            ScannerToggle(
+                                label = stringResource(if (autoOpenPayApp) R.string.window_qr_auto_on else R.string.window_qr_auto_off),
+                                active = autoOpenPayApp,
+                            ) { autoOpenPayApp = !autoOpenPayApp }
                         }
                     }
                 }
@@ -551,72 +491,24 @@ private fun QrScannerScreen(
                 show = showSheet && result != null,
                 onDismissRequest = { showSheet = false },
                 onDismissFinished = {
-                    if (!showSheet) scannedResult = null
+                    if (!showSheet) {
+                        scannedResult = null
+                        analyzerPaused.set(false)
+                    }
                 },
-                backdrop = activeBackdrop,
+                backdrop = null,
                 progressiveBlur = false,
                 title = result?.type?.badge ?: "识别结果",
             ) { _ ->
                 if (result != null) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 640.dp)
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                            .navigationBarsPadding(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        GlassCard(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = result.type.subtitle,
-                                        style = MiuixTheme.textStyles.footnote1,
-                                        color = MiuixTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Text(
-                                        text = result.formatName,
-                                        style = MiuixTheme.textStyles.footnote2,
-                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                    )
-                                }
-                                if (result.wifiInfo != null) {
-                                    Text(
-                                        text = "Wi-Fi：${result.wifiInfo.ssid}（${result.wifiInfo.security}）",
-                                        style = MiuixTheme.textStyles.body1,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    if (result.wifiInfo.password.isNotEmpty()) {
-                                        Text(
-                                            text = "密码：${result.wifiInfo.password}",
-                                            style = MiuixTheme.textStyles.body2,
-                                        )
-                                    }
-                                } else {
-                                    Text(
-                                        text = result.rawText,
-                                        style = MiuixTheme.textStyles.body2,
-                                        maxLines = 5,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-
+                    ScannerResultPanel(result) {
                         // Primary context-aware actions (Alipay / WeChat / Aggregate Pay / Wi-Fi / URL)
                         when (result.type) {
                             QrContentType.ALIPAY -> {
                                 TextButton(
                                     text = if (alipayInstalled) "立即用支付宝打开" else "尝试用支付宝打开",
-                                    onClick = { onOpenAlipay(result.rawText) },
+                                    enabled = showSheet,
+                                    onClick = { if (showSheet) onOpenAlipay(result.rawText) },
                                     colors = ButtonDefaults.textButtonColorsPrimary(),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -624,7 +516,8 @@ private fun QrScannerScreen(
                             QrContentType.WECHAT -> {
                                 TextButton(
                                     text = if (wechatInstalled) "立即用微信打开 / 扫一扫" else "尝试用微信打开",
-                                    onClick = { onOpenWeChat(result.rawText) },
+                                    enabled = showSheet,
+                                    onClick = { if (showSheet) onOpenWeChat(result.rawText) },
                                     colors = ButtonDefaults.textButtonColorsPrimary(),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -636,13 +529,15 @@ private fun QrScannerScreen(
                                 ) {
                                     TextButton(
                                         text = "支付宝打开",
-                                        onClick = { onOpenAlipay(result.rawText) },
+                                        enabled = showSheet,
+                                        onClick = { if (showSheet) onOpenAlipay(result.rawText) },
                                         colors = ButtonDefaults.textButtonColorsPrimary(),
                                         modifier = Modifier.weight(1f),
                                     )
                                     TextButton(
                                         text = "微信打开",
-                                        onClick = { onOpenWeChat(result.rawText) },
+                                        enabled = showSheet,
+                                        onClick = { if (showSheet) onOpenWeChat(result.rawText) },
                                         colors = ButtonDefaults.textButtonColorsPrimary(),
                                         modifier = Modifier.weight(1f),
                                     )
@@ -656,14 +551,16 @@ private fun QrScannerScreen(
                                     if (!result.wifiInfo?.password.isNullOrEmpty()) {
                                         TextButton(
                                             text = "复制密码",
-                                            onClick = { onCopy("Wi-Fi 密码", result.wifiInfo?.password.orEmpty()) },
+                                            enabled = showSheet,
+                                            onClick = { if (showSheet) onCopy("Wi-Fi 密码", result.wifiInfo.password) },
                                             colors = ButtonDefaults.textButtonColorsPrimary(),
                                             modifier = Modifier.weight(1f),
                                         )
                                     }
                                     TextButton(
                                         text = "打开 Wi-Fi 设置",
-                                        onClick = onOpenWifiSettings,
+                                        enabled = showSheet,
+                                        onClick = { if (showSheet) onOpenWifiSettings() },
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
@@ -671,7 +568,8 @@ private fun QrScannerScreen(
                             QrContentType.URL -> {
                                 TextButton(
                                     text = "在浏览器中打开链接",
-                                    onClick = { onOpenUrl(result.rawText) },
+                                    enabled = showSheet,
+                                    onClick = { if (showSheet) onOpenUrl(result.rawText) },
                                     colors = ButtonDefaults.textButtonColorsPrimary(),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -679,28 +577,31 @@ private fun QrScannerScreen(
                             else -> {
                                 TextButton(
                                     text = "用默认搜索引擎搜索",
-                                    onClick = { onSearchText(result.rawText) },
+                                    enabled = showSheet,
+                                    onClick = { if (showSheet) onSearchText(result.rawText) },
                                     colors = ButtonDefaults.textButtonColorsPrimary(),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                         }
 
-                        // Always provide Alipay & WeChat quick handoff for any code (merchant/generic URLs)
-                        if (result.type !in setOf(QrContentType.ALIPAY, QrContentType.WECHAT, QrContentType.AGGREGATE_PAY)) {
+                        // Never offer to pass network credentials to a payment app.
+                        if (result.type == QrContentType.URL || result.type == QrContentType.BARCODE || result.type == QrContentType.TEXT) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 TextButton(
                                     text = "支付宝打开",
-                                    onClick = { onOpenAlipay(result.rawText) },
+                                    enabled = showSheet,
+                                    onClick = { if (showSheet) onOpenAlipay(result.rawText) },
                                     modifier = Modifier.weight(1f),
                                     insideMargin = PaddingValues(vertical = 10.dp),
                                 )
                                 TextButton(
                                     text = "微信打开",
-                                    onClick = { onOpenWeChat(result.rawText) },
+                                    enabled = showSheet,
+                                    onClick = { if (showSheet) onOpenWeChat(result.rawText) },
                                     modifier = Modifier.weight(1f),
                                     insideMargin = PaddingValues(vertical = 10.dp),
                                 )
@@ -713,18 +614,21 @@ private fun QrScannerScreen(
                         ) {
                             TextButton(
                                 text = "复制内容",
-                                onClick = { onCopy("扫码内容", result.rawText) },
+                                enabled = showSheet,
+                                onClick = { if (showSheet) onCopy("扫码内容", result.rawText) },
                                 modifier = Modifier.weight(1f),
                                 insideMargin = PaddingValues(vertical = 10.dp),
                             )
                             TextButton(
-                                text = "Jieba 分词",
-                                onClick = { onSendToJieba(result.rawText) },
+                                text = "分词",
+                                enabled = showSheet,
+                                onClick = { if (showSheet) onSendToJieba(result.rawText) },
                                 modifier = Modifier.weight(1f),
                                 insideMargin = PaddingValues(vertical = 10.dp),
                             )
                             TextButton(
                                 text = "继续扫码",
+                                enabled = showSheet,
                                 onClick = { showSheet = false },
                                 modifier = Modifier.weight(1f),
                                 insideMargin = PaddingValues(vertical = 10.dp),
@@ -733,6 +637,80 @@ private fun QrScannerScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ScannerToggle(label: String, active: Boolean, onClick: () -> Unit) {
+    TextButton(
+        text = label,
+        onClick = onClick,
+        modifier = Modifier.semantics { selected = active },
+        colors = ButtonDefaults.textButtonColors(
+            color = if (active) Color.White else Color.Black,
+            textColor = if (active) Color.Black else Color.White,
+        ),
+        textStyle = if (active) MiuixTheme.textStyles.subtitle else MiuixTheme.textStyles.body2,
+        minHeight = 48.dp,
+        minWidth = 48.dp,
+        cornerRadius = 24.dp,
+        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+    )
+}
+
+@Composable
+private fun ScannerResultPanel(result: ParsedQrResult, actions: @Composable ColumnScope.() -> Unit) {
+    BoxWithConstraints(
+        Modifier.fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .padding(bottom = 12.dp),
+    ) {
+        // Let short windows scroll as one unit instead of squeezing the payload behind several action rows.
+        val pinActions = maxHeight >= 360.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val scroll = rememberScrollState()
+        Column(
+            modifier = if (pinActions) Modifier else Modifier.panelScroll(scroll),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            GlassCard(modifier = if (pinActions) Modifier.weight(1f, fill = false) else Modifier) {
+                Column(
+                    modifier = (if (pinActions) Modifier.panelScroll(scroll) else Modifier)
+                        .fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = result.type.subtitle,
+                            style = MiuixTheme.textStyles.subtitle,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = result.formatName,
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                    if (result.wifiInfo != null) {
+                        Text(
+                            text = "Wi-Fi：${result.wifiInfo.ssid}（${result.wifiInfo.security}）",
+                            style = MiuixTheme.textStyles.body1,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (result.wifiInfo.password.isNotEmpty()) {
+                            var revealed by remember(result) { mutableStateOf(false) }
+                            if (revealed) Text(text = result.wifiInfo.password, style = MiuixTheme.textStyles.body2)
+                            TextButton(
+                                text = stringResource(if (revealed) R.string.window_qr_hide_password else R.string.window_qr_show_password),
+                                onClick = { revealed = !revealed },
+                            )
+                        }
+                    } else {
+                        Text(text = result.rawText, style = MiuixTheme.textStyles.body1)
+                    }
+                }
+            }
+            actions()
         }
     }
 }

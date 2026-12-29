@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
@@ -21,6 +22,7 @@ import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.provider.Telephony
+import android.util.LruCache
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.ContextCompat
 import com.searchevo.miuix.QrScanActivity
@@ -29,7 +31,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -85,7 +90,9 @@ class SearchRepository(
     private val settingsStore: SettingsStore,
     private val rootShellExecutor: RootShellExecutor = FallbackRootShellExecutor(context),
 ) {
-    private val iconCache = ConcurrentHashMap<String, Bitmap>()
+    private val iconCache = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
     private val installedPkgCache = ConcurrentHashMap<String, Boolean>()
     private val frozenPkgCache = ConcurrentHashMap<String, Boolean>()
     private val otpRegex = Regex("""(?<!\d)\d{4,6}(?!\d)""")
@@ -96,23 +103,60 @@ class SearchRepository(
     private val _rawAppCatalog = MutableStateFlow<List<RawInstalledApp>?>(null)
     val rawAppCatalog: StateFlow<List<RawInstalledApp>?> = _rawAppCatalog.asStateFlow()
 
+    private data class AppRankingSettings(
+        val pinned: List<String>,
+        val hidden: Set<String>,
+        val counts: Map<String, Int>,
+    )
+
+    internal val appIndex = combine(
+        rawAppCatalog,
+        settingsStore.settingsFlow.map { AppRankingSettings(it.pinnedAppOrder, it.hiddenPackages, it.usageCounts) }
+            .distinctUntilChanged(),
+        recentAppUsage.state,
+    ) { raw, ranking, usage ->
+        AppSearchIndex(raw, ranking.pinned, ranking.hidden, ranking.counts, usage)
+    }
+
     @Volatile
     private var cachedContacts: List<ContactItem>? = null
 
     private fun isPackageFrozen(pm: PackageManager, pkg: String, appInfo: ApplicationInfo?): Boolean {
         if (appInfo != null) {
-            if (!appInfo.enabled) return true
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-                (appInfo.flags and ApplicationInfo.FLAG_SUSPENDED) != 0
-            ) {
-                return true
-            }
+            // The catalog queries do not force disabled-until-used packages to appear
+            // enabled. Avoid a separate binder call for every installed package.
+            return !appInfo.enabled || (appInfo.flags and ApplicationInfo.FLAG_SUSPENDED) != 0
         }
         val state = runCatching { pm.getApplicationEnabledSetting(pkg) }
             .getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
         return state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
             state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
             state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+    }
+
+    private fun catalogEntry(
+        pm: PackageManager,
+        pkg: String,
+        info: ApplicationInfo?,
+        launchers: List<ResolveInfo>,
+        frozen: Boolean,
+    ): RawInstalledApp? {
+        if (launchers.isEmpty()) {
+            // Only include non-launchable packages when they are frozen user apps.
+            if (!frozen || info == null) return null
+            if (info.flags and ApplicationInfo.FLAG_SYSTEM != 0 &&
+                info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP == 0
+            ) return null
+        }
+        // A package can expose several launcher aliases (even disabled ones). Their
+        // labels describe the entry point, not necessarily the application.
+        val appLabel = info?.let { runCatching { pm.getApplicationLabel(it).toString().trim() }.getOrNull() }
+        val label = appLabel?.takeUnless { it.isBlank() || it == pkg } ?: run {
+            val launcher = launchers.firstOrNull { it.activityInfo?.enabled == true } ?: launchers.firstOrNull()
+            runCatching { launcher?.loadLabel(pm)?.toString()?.trim() }.getOrNull().orEmpty().ifBlank { pkg }
+        }
+        val py = PinyinMatcher.buildIndex(label)
+        return RawInstalledApp(pkg, label, py.fullPinyin, py.initials, frozen)
     }
 
     suspend fun ensureAppCatalogLoaded(forceRefresh: Boolean = false): List<RawInstalledApp> = catalogMutex.withLock {
@@ -123,63 +167,33 @@ class SearchRepository(
             val mainIntent = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_LAUNCHER)
             }
-            val queryFlags = PackageManager.MATCH_ALL or
-                PackageManager.MATCH_DISABLED_COMPONENTS or
-                PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
+            val queryFlags = PackageManager.MATCH_ALL or PackageManager.MATCH_DISABLED_COMPONENTS
             val resolveInfos = pm.queryIntentActivities(mainIntent, queryFlags)
             installedPkgCache.clear()
             frozenPkgCache.clear()
-            val seen = HashSet<String>()
-            val list = ArrayList<RawInstalledApp>(resolveInfos.size + 16)
+            val byPackage = resolveInfos.groupBy { it.activityInfo?.packageName }
+            val list = ArrayList<RawInstalledApp>(byPackage.size + 16)
 
-            for (ri in resolveInfos) {
-                val pkg = ri.activityInfo?.packageName ?: continue
-                if (pkg == context.packageName || !seen.add(pkg)) continue
-                val appInfo = ri.activityInfo?.applicationInfo
-                val label = ri.loadLabel(pm)?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: pkg
-                val py = PinyinMatcher.buildIndex(label)
+            for ((pkg, launchers) in byPackage) {
+                if (pkg == null || pkg == context.packageName) continue
+                val appInfo = launchers.firstNotNullOfOrNull { it.activityInfo?.applicationInfo }
                 val frozen = isPackageFrozen(pm, pkg, appInfo)
                 installedPkgCache[pkg] = true
                 frozenPkgCache[pkg] = frozen
-                list.add(
-                    RawInstalledApp(
-                        packageName = pkg,
-                        label = label,
-                        fullPinyin = py.fullPinyin,
-                        initials = py.initials,
-                        isFrozen = frozen,
-                    )
-                )
+                catalogEntry(pm, pkg, appInfo, launchers, frozen)?.let(list::add)
             }
 
             // Also discover apps fully disabled/frozen by IceBox / 冰箱 / Hail / 小黑屋
             runCatching {
-                val installedApps = pm.getInstalledApplications(
-                    PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
-                )
+                val installedApps = pm.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)
                 for (appInfo in installedApps) {
                     val pkg = appInfo.packageName ?: continue
-                    if (pkg == context.packageName || pkg in seen) continue
-                    val frozen = isPackageFrozen(pm, pkg, appInfo)
-                    if (!frozen) continue
-                    val isUserOrUpdated = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) == 0 ||
-                        (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-                    if (!isUserOrUpdated) continue
-                    seen.add(pkg)
-                    val label = runCatching { pm.getApplicationLabel(appInfo).toString().trim() }
-                        .getOrNull().takeUnless { it.isNullOrEmpty() } ?: pkg
-                    val py = PinyinMatcher.buildIndex(label)
+                    if (pkg == context.packageName || pkg in byPackage) continue
+                    if (!isPackageFrozen(pm, pkg, appInfo)) continue
+                    val entry = catalogEntry(pm, pkg, appInfo, emptyList(), frozen = true) ?: continue
                     installedPkgCache[pkg] = true
                     frozenPkgCache[pkg] = true
-                    list.add(
-                        RawInstalledApp(
-                            packageName = pkg,
-                            label = label,
-                            fullPinyin = py.fullPinyin,
-                            initials = py.initials,
-                            isFrozen = true,
-                        )
-                    )
+                    list.add(entry)
                 }
             }
 
@@ -198,8 +212,7 @@ class SearchRepository(
             withContext(Dispatchers.IO) {
                 iconCache.remove(packageName)
                 val pm = context.packageManager
-                val disabledFlags = PackageManager.MATCH_DISABLED_COMPONENTS or
-                    PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
+                val disabledFlags = PackageManager.MATCH_DISABLED_COMPONENTS
                 val queryIntent = Intent(Intent.ACTION_MAIN).apply {
                     addCategory(Intent.CATEGORY_LAUNCHER)
                     setPackage(packageName)
@@ -212,50 +225,14 @@ class SearchRepository(
                     pm.getApplicationInfo(packageName, disabledFlags)
                 }.getOrNull()
 
-                val updatedEntry: RawInstalledApp? = when {
-                    appInfo == null -> null
-                    launcherMatches.isNotEmpty() -> {
-                        val ri = launcherMatches.first()
-                        val label = ri.loadLabel(pm)?.toString()?.trim().takeUnless { it.isNullOrEmpty() }
-                            ?: runCatching { pm.getApplicationLabel(appInfo).toString().trim() }
-                                .getOrNull().takeUnless { it.isNullOrEmpty() }
-                            ?: packageName
-                        val py = PinyinMatcher.buildIndex(label)
-                        RawInstalledApp(
-                            packageName = packageName,
-                            label = label,
-                            fullPinyin = py.fullPinyin,
-                            initials = py.initials,
-                            isFrozen = isPackageFrozen(pm, packageName, ri.activityInfo?.applicationInfo ?: appInfo),
-                        )
-                    }
-                    else -> {
-                        val frozen = isPackageFrozen(pm, packageName, appInfo)
-                        val isUserOrUpdated = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) == 0 ||
-                            (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-                        if (frozen && isUserOrUpdated) {
-                            val label = runCatching { pm.getApplicationLabel(appInfo).toString().trim() }
-                                .getOrNull().takeUnless { it.isNullOrEmpty() } ?: packageName
-                            val py = PinyinMatcher.buildIndex(label)
-                            RawInstalledApp(
-                                packageName = packageName,
-                                label = label,
-                                fullPinyin = py.fullPinyin,
-                                initials = py.initials,
-                                isFrozen = true,
-                            )
-                        } else {
-                            null
-                        }
-                    }
-                }
-
-                if (appInfo == null) {
-                    installedPkgCache[packageName] = false
+                installedPkgCache[packageName] = appInfo != null
+                val updatedEntry = if (appInfo == null) {
                     frozenPkgCache.remove(packageName)
+                    null
                 } else {
-                    installedPkgCache[packageName] = true
-                    frozenPkgCache[packageName] = updatedEntry?.isFrozen ?: isPackageFrozen(pm, packageName, appInfo)
+                    val frozen = isPackageFrozen(pm, packageName, appInfo)
+                    frozenPkgCache[packageName] = frozen
+                    catalogEntry(pm, packageName, appInfo, launcherMatches, frozen)
                 }
 
                 val current = _rawAppCatalog.value ?: return@withContext
@@ -284,7 +261,7 @@ class SearchRepository(
         iconCache[packageName]?.let { return it }
         return runCatching {
             val drawable = context.packageManager.getApplicationIcon(packageName)
-            drawableToBitmap(drawable).also { iconCache[packageName] = it }
+            drawableToBitmap(drawable).also { iconCache.put(packageName, it) }
         }.getOrNull()
     }
 
@@ -519,13 +496,14 @@ class SearchRepository(
     }
 
     fun invalidatePackageCache() {
+        iconCache.evictAll()
         installedPkgCache.clear()
         frozenPkgCache.clear()
         _rawAppCatalog.value = null
     }
 
-    fun trimUiCaches() {
-        iconCache.clear()
+    fun trimUiCaches(keepRecentIcons: Boolean = false) {
+        if (keepRecentIcons) iconCache.trimToSize(iconCache.maxSize() / 3) else iconCache.evictAll()
         cachedContacts = null
     }
 
@@ -698,12 +676,12 @@ class SearchRepository(
         return false
     }
 
-    fun openAppDetails(packageName: String) {
+    fun openAppDetails(packageName: String): Boolean {
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", packageName, null)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { context.startActivity(intent) }
+        return runCatching { context.startActivity(intent) }.isSuccess
     }
 
     fun isPackageInstalledOrFrozen(packageName: String): Boolean {
@@ -923,7 +901,6 @@ class SearchRepository(
                 appName = candidate.appName,
                 packageName = candidate.packageName,
                 intent = intent,
-                sourceText = text,
             )
         }
         return null

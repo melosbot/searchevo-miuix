@@ -1,27 +1,13 @@
 package com.searchevo.miuix.ui.components
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
@@ -30,290 +16,155 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.searchevo.miuix.R
 import com.searchevo.miuix.data.AppShortcutItem
-import com.searchevo.miuix.data.EdgeTriggerAction
 import com.searchevo.miuix.data.InstalledApp
-import com.searchevo.miuix.data.PinyinMatcher
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.ShellCustomTabDirective
 import com.searchevo.miuix.data.ShortcutType
 import com.searchevo.miuix.data.WheelSlotItem
-import com.searchevo.miuix.data.WheelSlotType
-import com.searchevo.miuix.data.isShellShortcut
-import com.searchevo.miuix.data.semanticKey
-import com.searchevo.miuix.data.toWheelSlot
-import top.yukonga.miuix.kmp.anim.folmeSpring
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
-import top.yukonga.miuix.kmp.basic.IconButton
-import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
-import top.yukonga.miuix.kmp.glass.GlassDialogButton
-import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
-import top.yukonga.miuix.kmp.glass.GlassMotion
-import top.yukonga.miuix.kmp.glass.GlassTextField
+import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Back
-import top.yukonga.miuix.kmp.icon.symbol.Delete
-import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.window.WindowDialog
 
-/**
- * 2-mode visual Shortcut Creator Sheet (Open Webpage via Custom Tabs / Root Shell Command).
- * Always kept composed per MIUIX GlassBottomSheet lifecycle rules.
- */
 @Composable
 fun ShortcutCreatorSheet(
     show: Boolean,
     backdrop: Backdrop?,
     onDismiss: () -> Unit,
+    onDismissFinished: () -> Unit,
     onAddShortcut: (AppShortcutItem) -> Unit,
     onTestShortcut: (AppShortcutItem) -> Unit,
     onShowNotice: (String) -> Unit = {},
 ) {
-    var modeTab by remember { mutableIntStateOf(0) }
-
-    val webNameState = rememberTextFieldState()
-    val webUrlState = rememberTextFieldState("https://")
-
-    val shellNameState = rememberTextFieldState()
-    val shellCatState = rememberTextFieldState("Shell")
-    val shellCmdState = rememberTextFieldState()
-
-    var isMounted by remember { mutableStateOf(false) }
-    LaunchedEffect(show) {
-        if (show) isMounted = true
-    }
-
-    val tabs = remember { listOf("打开网页", "Shell 命令") }
+    var modeTab by rememberSaveable { mutableIntStateOf(0) }
+    val webName = rememberTextFieldState()
+    val webUrl = rememberTextFieldState()
+    val shellName = rememberTextFieldState()
+    val shellCategory = rememberTextFieldState("Shell")
+    val shellCommand = rememberTextFieldState()
 
     GlassBottomSheet(
         show = show,
         onDismissRequest = onDismiss,
         onDismissFinished = {
             if (!show) {
-                isMounted = false
+                modeTab = 0
+                webName.setTextAndPlaceCursorAtEnd("")
+                webUrl.setTextAndPlaceCursorAtEnd("")
+                shellName.setTextAndPlaceCursorAtEnd("")
+                shellCategory.setTextAndPlaceCursorAtEnd("Shell")
+                shellCommand.setTextAndPlaceCursorAtEnd("")
+                onDismissFinished()
             }
         },
         backdrop = backdrop,
-        progressiveBlur = false,
-        title = "自定义创建捷径",
-    ) { _ ->
-        if (!isMounted) return@GlassBottomSheet
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 580.dp)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        title = stringResource(R.string.editor_shortcut_add),
+    ) { innerPadding ->
+        val context = LocalContext.current
+        val focus = LocalFocusManager.current
+        val isShell = modeTab == 1
+        val nameState = if (isShell) shellName else webName
+        val name = nameState.text.toString().trim()
+        val command = shellCommand.text.toString().trim()
+        val url = remember(webUrl.text) {
+            ShellCustomTabDirective.normalizeUrl(webUrl.text.toString())?.takeIf { !Uri.parse(it).host.isNullOrBlank() }
+        }
+        val invalidTarget = if (isShell) command.isEmpty() else url == null
+        var attempts by remember(modeTab) { mutableIntStateOf(0) }
+        var requireName by remember(modeTab) { mutableStateOf(false) }
+        val missingName = requireName && name.isBlank()
+
+        fun submit(test: Boolean) {
+            if (!show) return
+            requireName = !test
+            if ((!test && name.isEmpty()) || invalidTarget) {
+                attempts++
+                return
+            }
+            val shortcut = if (isShell) {
+                AppShortcutItem(
+                    id = if (test) "test_shell" else "",
+                    name = name.ifBlank { context.getString(R.string.editor_shortcut_shell_test_name) },
+                    category = shellCategory.text.toString().trim().ifBlank { "Shell" },
+                    type = ShortcutType.SHELL,
+                    shellCommand = command,
+                )
+            } else {
+                AppShortcutItem(
+                    id = if (test) "test_web" else "",
+                    name = name.ifBlank { context.getString(R.string.editor_shortcut_web_test_name) },
+                    category = "网页书签",
+                    uri = url.orEmpty(),
+                )
+            }
+            if (test) {
+                onTestShortcut(shortcut)
+            } else {
+                onAddShortcut(shortcut)
+                onShowNotice(context.getString(R.string.editor_shortcut_saved, name))
+            }
+        }
+
+        EditorForm(innerPadding = innerPadding, onDismiss = onDismiss, onConfirm = { submit(test = false) }) {
             SheetGlassTabRow(
-                tabs = tabs,
+                tabs = listOf(stringResource(R.string.editor_shortcut_web), stringResource(R.string.editor_shortcut_shell)),
                 selectedIndex = modeTab,
-                onSelect = { modeTab = it },
+                onSelect = {
+                    focus.clearFocus()
+                    modeTab = it
+                },
                 backdrop = backdrop,
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            AnimatedContent(
-                targetState = modeTab,
-                transitionSpec = {
-                    val forward = targetState >= initialState
-                    val slideSpec = folmeSpring<IntOffset>(damping = 0.92f, response = 0.31f)
-                    (slideInHorizontally(animationSpec = slideSpec) { if (forward) it / 10 else -it / 10 } + fadeIn(GlassMotion.fadeIn())) togetherWith
-                        (slideOutHorizontally(animationSpec = slideSpec) { if (forward) -it / 10 else it / 10 } + fadeOut(GlassMotion.fadeOut()))
-                },
-                label = "creatorTab",
-            ) { currentMode ->
-                when (currentMode) {
-                    // Tab 0: Open Webpage Shortcut (Custom Tabs by default)
-                    0 -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            GlassTextField(
-                                state = webNameState,
-                                label = "捷径名称（如：GitHub、本地面板）",
-                                useLabelAsPlaceholder = true,
-                                lineLimits = TextFieldLineLimits.SingleLine,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            GlassTextField(
-                                state = webUrlState,
-                                label = "网址（如：https://example.com 或 127.0.0.1:9090）",
-                                useLabelAsPlaceholder = true,
-                                lineLimits = TextFieldLineLimits.SingleLine,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Text(
-                                text = "默认通过 Custom Tabs 打开（自动补全 https://，localhost / 127.0.0.1 补全 http://）",
-                                style = MiuixTheme.textStyles.footnote2,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                GlassDialogButton(
-                                    onClick = {
-                                        val normalized = ShellCustomTabDirective.normalizeUrl(webUrlState.text.toString())
-                                        if (normalized == null) {
-                                            onShowNotice("请先输入有效网址")
-                                        } else {
-                                            onTestShortcut(
-                                                AppShortcutItem(
-                                                    id = "test_web",
-                                                    name = webNameState.text.toString().trim().ifBlank { "测试网页" },
-                                                    category = "网页书签",
-                                                    packageName = "",
-                                                    uri = normalized,
-                                                ),
-                                            )
-                                        }
-                                    },
-                                    role = GlassDialogButtonRole.Normal,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text("测试打开", style = MiuixTheme.textStyles.button)
-                                }
-                                GlassDialogButton(
-                                    onClick = {
-                                        val name = webNameState.text.toString().trim()
-                                        val normalized = ShellCustomTabDirective.normalizeUrl(webUrlState.text.toString())
-                                        if (name.isEmpty() || normalized == null) {
-                                            onShowNotice("请填写名称和有效网址")
-                                            return@GlassDialogButton
-                                        }
-                                        onAddShortcut(
-                                            AppShortcutItem(
-                                                id = "",
-                                                name = name,
-                                                category = "网页书签",
-                                                packageName = "",
-                                                uri = normalized,
-                                            ),
-                                        )
-                                        webNameState.setTextAndPlaceCursorAtEnd("")
-                                        webUrlState.setTextAndPlaceCursorAtEnd("https://")
-                                        onShowNotice("已添加网页捷径「$name」")
-                                        onDismiss()
-                                    },
-                                    role = GlassDialogButtonRole.Primary,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text("保存捷径", style = MiuixTheme.textStyles.button, color = MiuixTheme.colorScheme.onPrimary)
-                                }
-                            }
-                            Spacer(Modifier.height(12.dp))
-                        }
-                    }
-
-                    // Tab 1: Root Shell Command Shortcut with 1-tap Test Launch
-                    else -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GlassTextField(
-                                state = shellNameState,
-                                label = "捷径名称（如：开关飞行模式）",
-                                useLabelAsPlaceholder = true,
-                                lineLimits = TextFieldLineLimits.SingleLine,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            GlassTextField(
-                                state = shellCatState,
-                                label = "分组标签（如：Shell / 系统）",
-                                useLabelAsPlaceholder = true,
-                                lineLimits = TextFieldLineLimits.SingleLine,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            GlassTextField(
-                                state = shellCmdState,
-                                label = "Root Shell 命令（通过 su -c 执行，10 秒超时）",
-                                useLabelAsPlaceholder = true,
-                                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Text(
-                                text = "内置指令：evo_toast \"文案\"（-l 长显示，空串静默）、evo_customtab \"https://...\"；或广播 ACTION_TOAST / ACTION_OPEN_CUSTOM_TAB",
-                                style = MiuixTheme.textStyles.footnote2,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                GlassDialogButton(
-                                    onClick = {
-                                        val cName = shellNameState.text.toString().trim()
-                                        val cCat = shellCatState.text.toString().trim()
-                                        val cCmd = shellCmdState.text.toString().trim()
-                                        if (cCmd.isEmpty()) {
-                                            onShowNotice("请先输入 Shell 命令")
-                                        } else {
-                                            onTestShortcut(
-                                                AppShortcutItem(
-                                                    id = "test_shell",
-                                                    name = cName.ifBlank { "测试命令" },
-                                                    category = cCat.ifBlank { "Shell" },
-                                                    type = ShortcutType.SHELL,
-                                                    shellCommand = cCmd,
-                                                ),
-                                            )
-                                        }
-                                    },
-                                    role = GlassDialogButtonRole.Normal,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text("测试启动", style = MiuixTheme.textStyles.button)
-                                }
-                                GlassDialogButton(
-                                    onClick = {
-                                        val cName = shellNameState.text.toString().trim()
-                                        val cCat = shellCatState.text.toString().trim()
-                                        val cCmd = shellCmdState.text.toString().trim()
-                                        if (cName.isEmpty() || cCmd.isEmpty()) {
-                                            onShowNotice("请填写名称和 Shell 命令")
-                                            return@GlassDialogButton
-                                        }
-                                        onAddShortcut(
-                                            AppShortcutItem(
-                                                id = "",
-                                                name = cName,
-                                                category = cCat.ifBlank { "Shell" },
-                                                type = ShortcutType.SHELL,
-                                                shellCommand = cCmd,
-                                            ),
-                                        )
-                                        shellNameState.setTextAndPlaceCursorAtEnd("")
-                                        shellCmdState.setTextAndPlaceCursorAtEnd("")
-                                        onShowNotice("Shell 捷径已保存")
-                                        onDismiss()
-                                    },
-                                    role = GlassDialogButtonRole.Primary,
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    Text("保存捷径", style = MiuixTheme.textStyles.button, color = MiuixTheme.colorScheme.onPrimary)
-                                }
-                            }
-                            Spacer(Modifier.height(12.dp))
-                        }
-                    }
-                }
+            EditorField(
+                nameState, stringResource(R.string.editor_shortcut_name),
+                errorMessage = if (missingName) stringResource(R.string.editor_shortcut_name_required) else null,
+                revealError = attempts,
+            )
+            val revealTarget = if (missingName) 0 else attempts
+            if (isShell) {
+                EditorField(shellCategory, stringResource(R.string.editor_shortcut_group))
+                ShellCommandField(shellCommand, attempts > 0 && invalidTarget, revealTarget)
+            } else {
+                EditorField(
+                    webUrl, stringResource(R.string.editor_shortcut_web_url),
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Done,
+                    hint = stringResource(R.string.editor_shortcut_web_hint),
+                    errorMessage = if (attempts > 0 && invalidTarget) stringResource(R.string.editor_shortcut_web_invalid) else null,
+                    revealError = revealTarget,
+                )
             }
+            EditorActionButton(
+                text = stringResource(if (isShell) R.string.editor_shortcut_shell_test else R.string.editor_shortcut_web_test),
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    focus.clearFocus()
+                    submit(test = true)
+                },
+            )
         }
     }
 }
 
-/**
- * Visual Radial Pie Wheel Slot Editor Sheet (reorder, remove, in-sheet Level-2 submenu editor,
- * or 1-tap add Builtin / Engine / App / Shortcut slots).
- */
 @Composable
 fun WheelEditorSheet(
     show: Boolean,
@@ -323,6 +174,7 @@ fun WheelEditorSheet(
     allApps: List<InstalledApp>,
     shortcuts: List<AppShortcutItem>,
     onDismiss: () -> Unit,
+    onDismissFinished: () -> Unit,
     onAddSlot: (WheelSlotItem) -> Unit,
     onRemoveSlot: (String) -> Unit,
     onCommitSlotsOrder: (List<WheelSlotItem>) -> Unit,
@@ -334,300 +186,200 @@ fun WheelEditorSheet(
     onResetDefault: () -> Unit,
     onShowNotice: (String) -> Unit = {},
 ) {
-    var addTab by remember { mutableIntStateOf(0) }
-    val appFilterState = rememberTextFieldState()
-    val shortcutFilterState = rememberTextFieldState()
-    val childAppFilterState = rememberTextFieldState()
-    val childShortcutFilterState = rememberTextFieldState()
-    var isReorderingSlots by remember { mutableStateOf(false) }
-    var isReorderingChildren by remember { mutableStateOf(false) }
-    var editingParentId by remember { mutableStateOf<String?>(null) }
-    var pendingDeleteSlot by remember { mutableStateOf<WheelSlotItem?>(null) }
-    val level1ListState = rememberLazyListState()
+    val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    var addTab by rememberSaveable { mutableIntStateOf(0) }
+    val appFilter = rememberTextFieldState()
+    val shortcutFilter = rememberTextFieldState()
+    val childAppFilter = rememberTextFieldState()
+    val childShortcutFilter = rememberTextFieldState()
+    val primaryListState = rememberLazyListState()
+    val childState = rememberSaveableStateHolder()
+    var parentId by rememberSaveable { mutableStateOf<String?>(null) }
+    val parent = parentId?.let { id -> slots.firstOrNull { it.id == id } }
+    val count = parent?.children?.size ?: slots.size
+    val limit = if (parent == null) WheelSlotItem.MAX_WHEEL_SLOTS else WheelSlotItem.MAX_WHEEL_CHILDREN
+    var sorting by remember { mutableStateOf(false) }
+    var pickingIcon by remember { mutableStateOf(false) }
+    var confirming by remember { mutableStateOf(false) }
+    var removal by remember { mutableStateOf<WheelSlotItem?>(null) }
 
-    val editingParent = remember(slots, editingParentId) {
-        editingParentId?.let { id -> slots.firstOrNull { it.id == id } }
+    fun leaveChild() {
+        parentId?.let { childState.removeState(it) }
+        parentId = null
+        childAppFilter.setTextAndPlaceCursorAtEnd("")
+        childShortcutFilter.setTextAndPlaceCursorAtEnd("")
+        sorting = false
     }
-    val isAnyReordering = if (editingParent != null) isReorderingChildren else isReorderingSlots
-    val level1ExistingKeys = remember(slots) { slots.mapTo(HashSet(slots.size)) { it.semanticKey() } }
-    val level1FilteredApps = rememberFilteredAppsForWheelPicker(allApps, appFilterState.text.toString())
-    val level1FilteredShortcuts = rememberFilteredShortcutsForWheelPicker(shortcuts, shortcutFilterState.text.toString())
 
-    var isMounted by remember { mutableStateOf(false) }
-    LaunchedEffect(show) {
-        if (show) isMounted = true
+    fun requestIcon(slot: WheelSlotItem) {
+        focus.clearFocus()
+        pickingIcon = true
+        if (parent == null) onRequestSlotIcon(slot) else onRequestChildIcon(parent.id, slot)
     }
-    LaunchedEffect(slots.size) {
-        if (slots.size <= 1) isReorderingSlots = false
+
+    fun confirmChange(slot: WheelSlotItem?) {
+        focus.clearFocus()
+        removal = slot
+        confirming = true
     }
-    LaunchedEffect(editingParentId, editingParent) {
-        isReorderingChildren = false
-        if (editingParentId != null && editingParent == null) {
-            editingParentId = null
-        }
+
+    LaunchedEffect(show) { if (show) pickingIcon = false }
+    LaunchedEffect(parentId, parent == null, count) {
+        if (parentId != null && parent == null) leaveChild()
+        if (parent == null && count < 2) sorting = false
     }
 
     GlassBottomSheet(
         show = show,
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            pickingIcon = false
+            onDismiss()
+        },
         onDismissFinished = {
-            if (!show) {
-                isMounted = false
-                isReorderingSlots = false
-                isReorderingChildren = false
-                editingParentId = null
-                pendingDeleteSlot = null
-                appFilterState.setTextAndPlaceCursorAtEnd("")
-                shortcutFilterState.setTextAndPlaceCursorAtEnd("")
-                childAppFilterState.setTextAndPlaceCursorAtEnd("")
-                childShortcutFilterState.setTextAndPlaceCursorAtEnd("")
+            // An icon picker temporarily hides this host. Keep the same parent, tab and filters.
+            if (!show && !pickingIcon) {
+                leaveChild()
+                confirming = false
+                removal = null
+                addTab = 0
+                appFilter.setTextAndPlaceCursorAtEnd("")
+                shortcutFilter.setTextAndPlaceCursorAtEnd("")
+                primaryListState.requestScrollToItem(0)
+                onDismissFinished()
             }
         },
         backdrop = backdrop,
-        allowDismiss = !isAnyReordering,
-        enableNestedScroll = !isAnyReordering,
-        progressiveBlur = false,
-        title = if (editingParent != null) {
-            "「${editingParent.label}」的子项 (${editingParent.children.size}/${WheelSlotItem.MAX_WHEEL_CHILDREN})"
-        } else {
-            "自定义扇形轮盘 (${slots.size}/${WheelSlotItem.MAX_WHEEL_SLOTS})"
-        },
-        startAction = if (editingParent != null) {
-            {
-                IconButton(
-                    onClick = {
-                        isReorderingChildren = false
-                        editingParentId = null
-                        childAppFilterState.setTextAndPlaceCursorAtEnd("")
-                        childShortcutFilterState.setTextAndPlaceCursorAtEnd("")
-                    },
-                ) {
-                    EvoSymbolIcon(
-                        symbol = MiuixIcons.Symbol.Back,
-                        contentDescription = "返回一级轮盘",
-                        tint = MiuixTheme.colorScheme.onSurface,
-                        size = EvoIcons.SizeRow,
+        allowDismiss = !sorting && !confirming,
+        enableNestedScroll = !sorting && !confirming,
+        // The stock title overlays start/end actions; a single measured row cannot overlap them.
+        headerBottomContent = {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (parent != null && !sorting) {
+                    GlassIconButton(onClick = {
+                        focus.clearFocus()
+                        leaveChild()
+                    }) {
+                        EvoSymbolIcon(
+                            symbol = MiuixIcons.Symbol.Back,
+                            contentDescription = stringResource(R.string.editor_wheel_back),
+                            tint = MiuixTheme.colorScheme.onBackground,
+                            size = EvoIcons.SizeGlassTopBar,
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(if (parent == null) R.string.editor_wheel_title else R.string.editor_wheel_children_title),
+                    style = MiuixTheme.textStyles.title4,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = stringResource(R.string.editor_wheel_count, count, limit),
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                if (count > 1) {
+                    ReorderModeTogglePill(
+                        isReordering = sorting,
+                        onToggle = {
+                            focus.clearFocus()
+                            sorting = !sorting
+                        },
                     )
                 }
             }
-        } else {
-            null
         },
-    ) { _ ->
-        if (!isMounted) return@GlassBottomSheet
-        BackHandler(enabled = show && editingParent != null && pendingDeleteSlot == null) {
-            isReorderingChildren = false
-            editingParentId = null
-            childAppFilterState.setTextAndPlaceCursorAtEnd("")
-            childShortcutFilterState.setTextAndPlaceCursorAtEnd("")
+    ) { innerPadding ->
+        BackHandler(enabled = show && !confirming && (sorting || parent != null)) {
+            if (sorting) sorting = false else leaveChild()
         }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 600.dp)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (editingParent != null) {
-                val childListState = remember(editingParent.id) { LazyListState() }
-                WheelChildEditorContent(
-                    parent = editingParent,
-                    listState = childListState,
+        Box(Modifier.editorSheetBody(innerPadding)) {
+            if (parent == null) {
+                WheelSlotList(
+                    parent = null,
+                    slots = slots,
+                    listState = primaryListState,
                     backdrop = backdrop,
-                    appFilterState = childAppFilterState,
-                    shortcutFilterState = childShortcutFilterState,
-                    isReorderingChildren = isReorderingChildren,
-                    onToggleReordering = { isReorderingChildren = !isReorderingChildren },
+                    appFilterState = appFilter,
+                    shortcutFilterState = shortcutFilter,
+                    addTab = addTab,
+                    onSelectTab = { addTab = it },
+                    sorting = sorting,
                     engines = engines,
                     allApps = allApps,
                     shortcuts = shortcuts,
-                    onAddChild = { child -> onAddChild(editingParent.id, child) },
-                    onRemoveChild = { childId -> onRemoveChild(editingParent.id, childId) },
-                    onCommitChildrenOrder = { order -> onCommitChildrenOrder(editingParent.id, order) },
-                    onRequestPickChildIcon = { childId ->
-                        editingParent.children.firstOrNull { it.id == childId }?.let { child ->
-                            onRequestChildIcon(editingParent.id, child)
-                        }
+                    onEditChildren = { slot ->
+                        focus.clearFocus()
+                        parentId = slot.id
                     },
+                    onReset = { confirmChange(null) },
+                    onAdd = onAddSlot,
+                    onRemove = { confirmChange(it) },
+                    onCommitOrder = onCommitSlotsOrder,
+                    onRequestIcon = { requestIcon(it) },
                     onShowNotice = onShowNotice,
                 )
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "点击扇区可配置子项；至少 2 个子项时按住扇区展开",
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        modifier = Modifier.weight(1f),
+                childState.SaveableStateProvider(parent.id) {
+                    WheelChildEditorContent(
+                        parent = parent,
+                        listState = rememberLazyListState(),
+                        backdrop = backdrop,
+                        appFilterState = childAppFilter,
+                        shortcutFilterState = childShortcutFilter,
+                        isReorderingChildren = sorting,
+                        onToggleReordering = { sorting = !sorting },
+                        engines = engines,
+                        allApps = allApps,
+                        shortcuts = shortcuts,
+                        onAddChild = { child -> onAddChild(parent.id, child) },
+                        onRemoveChild = { id -> parent.children.firstOrNull { it.id == id }?.let { confirmChange(it) } },
+                        onCommitChildrenOrder = { order -> onCommitChildrenOrder(parent.id, order) },
+                        onRequestPickChildIcon = { id -> parent.children.firstOrNull { it.id == id }?.let { requestIcon(it) } },
+                        onShowNotice = onShowNotice,
                     )
-                    Text(
-                        text = "恢复默认",
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .squircleClip(8.dp)
-                            .clickable {
-                                onResetDefault()
-                                onShowNotice("已恢复默认轮盘扇区")
-                            }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-
-                LazyColumn(
-                    state = level1ListState,
-                    userScrollEnabled = !isReorderingSlots,
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                ) {
-                    item(key = "wheel_current_header", contentType = "section_header") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            SmallTitle(
-                                text = "当前轮盘扇区",
-                                insideMargin = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                            )
-                            if (slots.size > 1) {
-                                ReorderModeTogglePill(
-                                    isReordering = isReorderingSlots,
-                                    onToggle = { isReorderingSlots = !isReorderingSlots },
-                                )
-                            }
-                        }
-                    }
-
-                    item(key = "wheel_current_slots", contentType = "reorder_list") {
-                        SmoothReorderColumn(
-                            items = slots,
-                            itemKey = { it.id },
-                            reorderEnabled = isReorderingSlots,
-                            onReorderCommit = onCommitSlotsOrder,
-                            itemSpacing = 7.dp,
-                            highlightDraggingBg = false,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { slot, _, dragHandle ->
-                            val typeSubtitle = wheelSlotTypeSubtitle(slot)
-                            val rowSubtitle = if (slot.children.isNotEmpty()) {
-                                "$typeSubtitle · 子项 ${slot.children.size}/${WheelSlotItem.MAX_WHEEL_CHILDREN}"
-                            } else {
-                                "$typeSubtitle · 点击配置子项"
-                            }
-                            SheetSelectableRowCard(
-                                title = slot.label,
-                                subtitle = rowSubtitle,
-                                onClick = if (isReorderingSlots) null else {
-                                    {
-                                        isReorderingSlots = false
-                                        editingParentId = slot.id
-                                    }
-                                },
-                                leading = {
-                                    WheelSlotIconView(slot = slot, size = 34.dp)
-                                },
-                                trailing = {
-                                    if (isReorderingSlots) {
-                                        dragHandle()
-                                    } else {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = "换图标",
-                                                style = MiuixTheme.textStyles.footnote2,
-                                                color = MiuixTheme.colorScheme.primary,
-                                                modifier = Modifier
-                                                    .squircleClip(8.dp)
-                                                    .clickable {
-                                                        onRequestSlotIcon(slot)
-                                                    }
-                                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                                            )
-                                            IconButton(
-                                                onClick = {
-                                                    if (slot.children.isNotEmpty()) {
-                                                        pendingDeleteSlot = slot
-                                                    } else {
-                                                        onRemoveSlot(slot.id)
-                                                    }
-                                                },
-                                            ) {
-                                                EvoSymbolIcon(
-                                                    symbol = MiuixIcons.Symbol.Delete,
-                                                    contentDescription = "移除",
-                                                    tint = MiuixTheme.colorScheme.error,
-                                                    size = EvoIcons.SizeRow,
-                                                )
-                                            }
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-
-                    item(key = "wheel_add_header", contentType = "section_header") {
-                        SmallTitle(
-                            text = if (slots.size >= WheelSlotItem.MAX_WHEEL_SLOTS) {
-                                "轮盘已满（最多 ${WheelSlotItem.MAX_WHEEL_SLOTS} 个，可先删除）"
-                            } else {
-                                "点击添加到轮盘"
-                            },
-                            insideMargin = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                        )
-                    }
-
-                    if (slots.size < WheelSlotItem.MAX_WHEEL_SLOTS) {
-                        wheelSlotPickerItems(
-                            keyPrefix = "wheel_l1",
-                            backdrop = backdrop,
-                            selectedTab = addTab,
-                            onSelectTab = { addTab = it },
-                            appFilterState = appFilterState,
-                            shortcutFilterState = shortcutFilterState,
-                            engines = engines,
-                            filteredApps = level1FilteredApps,
-                            filteredShortcuts = level1FilteredShortcuts,
-                            existingKeys = level1ExistingKeys,
-                            addActionDescription = "加入轮盘",
-                            onPickSlot = { slot, displayName ->
-                                onAddSlot(slot)
-                                onShowNotice("已加入轮盘：$displayName")
-                            },
-                        )
-                    }
                 }
             }
         }
     }
 
-    // Sibling WindowDialog outside GlassBottomSheet avoids stacking two MiuixPopupHost popups.
-    val deleteTarget = pendingDeleteSlot
-    WindowDialog(
-        show = deleteTarget != null,
-        title = "删除扇区？",
-        summary = deleteTarget?.let { "删除「${it.label}」会同时删除 ${it.children.size} 个子项。" },
-        onDismissRequest = { pendingDeleteSlot = null },
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            TextButton(
-                text = "取消",
-                onClick = { pendingDeleteSlot = null },
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(
-                text = "删除",
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = {
-                    deleteTarget?.let { onRemoveSlot(it.id) }
-                    pendingDeleteSlot = null
-                },
-                modifier = Modifier.weight(1f),
-            )
-        }
+    val target = removal
+    val message = when {
+        target == null -> stringResource(R.string.editor_wheel_reset_message)
+        target.children.isNotEmpty() -> stringResource(R.string.editor_wheel_remove_with_children, target.label, target.children.size)
+        else -> stringResource(R.string.editor_wheel_remove_message, target.label)
     }
+    EditorConfirmationDialog(
+        show = show && confirming,
+        title = stringResource(
+            when {
+                target == null -> R.string.editor_wheel_reset_title
+                parent != null -> R.string.editor_wheel_remove_child
+                else -> R.string.editor_wheel_remove_slot
+            },
+        ),
+        message = if (target != null && parent == null && slots.size == 1) {
+            "$message\n${stringResource(R.string.editor_wheel_remove_last)}"
+        } else message,
+        confirmText = stringResource(if (target == null) R.string.editor_reset else R.string.editor_wheel_remove),
+        onDismiss = { confirming = false },
+        onConfirm = {
+            confirming = false
+            when {
+                target == null -> {
+                    onResetDefault()
+                    onShowNotice(context.getString(R.string.editor_wheel_reset_done))
+                }
+                parent != null -> onRemoveChild(parent.id, target.id)
+                else -> onRemoveSlot(target.id)
+            }
+        },
+    )
 }

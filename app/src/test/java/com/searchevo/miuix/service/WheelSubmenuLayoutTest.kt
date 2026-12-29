@@ -74,6 +74,24 @@ class WheelSubmenuLayoutTest {
     }
 
     @Test
+    fun `every new corner target can open eight distinct children on a narrow screen`() {
+        for (width in listOf(280, 320, 393)) for (size in listOf(42f, 54f, 68f)) {
+            val layout = CornerWheelLayout(width, 640, 12, 1f, 156f, size)
+            val diameter = layout.left.fittedDiameter(size)
+            for (orb in layout.left.drop(8)) {
+                val sub = WheelSubmenuLayout.compute(width, 640, 1f, orb.cx, orb.cy, diameter, 8)
+                assertEquals(8, sub.orbs.size)
+                for (child in sub.orbs) {
+                    val hit = WheelSubmenuLayout.evaluate(
+                        sub, orb.cx, orb.cy, diameter / 2f, orb.cx, orb.cy, 16f, child.cx, child.cy,
+                    )
+                    assertEquals(child.index, hit.index)
+                }
+            }
+        }
+    }
+
+    @Test
     fun `origin deadzone, entry orb body, and blank areas always cancel and never return center quick search`() {
         val layout = WheelSubmenuLayout.compute(
             screenWidth = 400,

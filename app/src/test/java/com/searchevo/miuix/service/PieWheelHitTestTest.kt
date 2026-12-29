@@ -1,14 +1,12 @@
 package com.searchevo.miuix.service
 
 import com.searchevo.miuix.data.AppShortcutItem
-import com.searchevo.miuix.data.OverlayBackgroundBlurMode
-import com.searchevo.miuix.data.OverlayBlurPreset
-import com.searchevo.miuix.data.OverlayStrokeStyle
 import com.searchevo.miuix.data.ThemeModeOption
 import com.searchevo.miuix.data.UserSettings
 import com.searchevo.miuix.data.toFloatingGlassStyle
 import com.searchevo.miuix.data.toWheelSlot
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.cos
 import kotlin.math.sin
@@ -34,6 +32,33 @@ class PieWheelHitTestTest {
                 angleDeg = deg,
                 radius = primaryOrbitRadius,
             )
+        }
+    }
+
+    @Test
+    fun `side wheel fits both edges and hits all twelve orbs from high and low gestures`() {
+        for ((width, height) in listOf(280 to 610, 393 to 850, 640 to 320)) {
+            for (left in listOf(false, true)) for (y in listOf(.16f, .5f, .88f)) {
+                val x = if (left) 10f else width - 10f
+                val ay = height * y
+                for (size in listOf(42f, 54f, 68f)) for (r in listOf(110f, 156f, 240f)) {
+                    val layout = SideWheelLayout(width, height, x, ay, left, 12, 1f, r, 116f, size)
+                    val radius = layout.orbs.fittedDiameter(size) / 2f
+                    assertEquals(12, layout.orbs.size)
+                    assertTrue(radius > 0f)
+                    for (orb in layout.orbs) {
+                        assertTrue(orb.cx in radius..width - radius)
+                        assertTrue(orb.cy in radius..height - radius)
+                        val hit = PieWheelOverlayView.evaluatePointer(
+                            orb.cx, orb.cy, x, ay, 116f,
+                            (layout.secondaryRadius ?: layout.primaryRadius) + radius * 1.18f + 28f,
+                            layout.primaryRadius, layout.secondaryRadius, SideWheelLayout.SWEEP_DEG,
+                            radius, 6f, (orb.index + 1) % 12, layout.orbs,
+                        )
+                        assertEquals(orb.index, hit.index)
+                    }
+                }
+            }
         }
     }
 
@@ -143,21 +168,14 @@ class PieWheelHitTestTest {
     }
 
     @Test
-    fun `settings toFloatingGlassStyle forwards unified quick search and wheel style`() {
+    fun `wheel follows the theme and glass switch`() {
         val settings = UserSettings(
             themeMode = ThemeModeOption.DARK,
             enableGlassBlur = false,
-            overlayBlurPreset = OverlayBlurPreset.CRYSTAL,
-            overlayStrokeStyle = OverlayStrokeStyle.BIG,
-            overlayBgBlurMode = OverlayBackgroundBlurMode.FULL_SCREEN,
-            overlayBlurRadiusDp = 64,
         )
         val style = settings.toFloatingGlassStyle()
         assertEquals(ThemeModeOption.DARK, style.themeMode)
         assertEquals(false, style.enableGlassBlur)
-        assertEquals(OverlayBlurPreset.CRYSTAL, style.blurPreset)
-        assertEquals(OverlayStrokeStyle.BIG, style.strokeStyle)
-        assertEquals(OverlayBackgroundBlurMode.FULL_SCREEN, style.bgBlurMode)
-        assertEquals(64, style.blurRadiusDp)
+        assertEquals(true, settings.copy(enableGlassBlur = true).toFloatingGlassStyle().enableGlassBlur)
     }
 }

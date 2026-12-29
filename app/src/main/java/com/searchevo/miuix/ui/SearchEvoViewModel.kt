@@ -7,8 +7,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.searchevo.miuix.SearchEvoApp
+import com.searchevo.miuix.data.AppSearchIndex
 import com.searchevo.miuix.data.AppShortcutItem
-import com.searchevo.miuix.data.AppUsageSnapshot
 import com.searchevo.miuix.data.AppUsageStatus
 import com.searchevo.miuix.data.BackupImportSummary
 import com.searchevo.miuix.data.BackupManager
@@ -24,11 +24,7 @@ import com.searchevo.miuix.data.LocalFileItem
 import com.searchevo.miuix.data.LocalSearchIndex
 import com.searchevo.miuix.data.MathEvaluator
 import com.searchevo.miuix.data.OcrConfig
-import com.searchevo.miuix.data.OverlayBackgroundBlurMode
-import com.searchevo.miuix.data.OverlayBlurPreset
-import com.searchevo.miuix.data.OverlayStrokeStyle
 import com.searchevo.miuix.data.PinyinMatcher
-import com.searchevo.miuix.data.RawInstalledApp
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.SearchFilterTab
 import com.searchevo.miuix.data.SearchSectionType
@@ -41,7 +37,6 @@ import com.searchevo.miuix.data.ThemeModeOption
 import com.searchevo.miuix.data.UserSettings
 import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.isShellShortcut
-import com.searchevo.miuix.data.projectInstalledApps
 import com.searchevo.miuix.data.sortEnginesByPriority
 import com.searchevo.miuix.data.sortShortcutsByPriority
 import kotlinx.coroutines.Dispatchers
@@ -56,13 +51,21 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+
+data class ClipboardHint(
+    val text: String,
+    val url: String?,
+    val directMatch: CopyDirectMatch? = null,
+)
 
 data class SearchUiState(
     val query: String = "",
@@ -84,12 +87,11 @@ data class SearchUiState(
     val smsList: List<SmsItem> = emptyList(),
     val systemSettings: List<SystemSettingItem> = emptyList(),
     val localFiles: List<LocalFileItem> = emptyList(),
-    val clipboardText: String = "",
-    val clipboardDirectMatch: CopyDirectMatch? = null,
+    val clipboard: ClipboardHint? = null,
     val isLoadingApps: Boolean = true,
 )
 
-@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+@OptIn(FlowPreview::class)
 class SearchEvoViewModel : ViewModel() {
 
     private val app = SearchEvoApp.instance
@@ -99,7 +101,7 @@ class SearchEvoViewModel : ViewModel() {
     val settings: StateFlow<UserSettings> = store.settingsFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = UserSettings(),
+        initialValue = store.currentSnapshot() ?: UserSettings(),
     )
 
     val queryField = TextFieldState()
@@ -111,7 +113,6 @@ class SearchEvoViewModel : ViewModel() {
     private val asyncResults = MutableStateFlow(AsyncResults())
     private val refreshVersion = MutableStateFlow(0)
     private val _clipboardText = MutableStateFlow("")
-    private val _clipboardDirectMatch = MutableStateFlow<CopyDirectMatch?>(null)
     private val _allBrowserEntries = MutableStateFlow<List<BrowserEntry>>(emptyList())
     private val _isSyncingBrowser = MutableStateFlow(false)
     private val _browserSyncNotice = MutableStateFlow("")
@@ -141,9 +142,27 @@ class SearchEvoViewModel : ViewModel() {
 
     private val browserMetaFlow = combine(_allBrowserEntries, _isSyncingBrowser, _browserSyncNotice, ::BrowserMeta)
     private val shortcutScanMetaFlow = combine(_isScanningShortcuts, _shortcutScanNotice, ::ShortcutScanMeta)
-    private val clipboardMetaFlow = combine(_clipboardText, _clipboardDirectMatch) { text, match ->
-        text to match?.takeIf { it.sourceText == text }
-    }
+
+    // Keep the preview and URL together, without waiting for installed-app resolution.
+    // New text or a disabled hint cancels the previous app lookup.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val clipboardMetaFlow = combine(
+        _clipboardText,
+        settings.map { it.enableClipboardHint }.distinctUntilChanged(),
+        repository.rawAppCatalog,
+    ) { text, enabled, _ -> if (enabled) text else "" }
+        .transformLatest<String, ClipboardHint?> { text ->
+            if (text.isBlank()) {
+                emit(null)
+                return@transformLatest
+            }
+            val hint = ClipboardHint(text, text.firstClipboardUrl())
+            emit(hint)
+            val match = withContext(Dispatchers.IO) { repository.resolveCopyDirect(text) }
+            if (match != null) emit(hint.copy(directMatch = match))
+        }
+        .onStart { emit(null) }
+
     private val metaFlow = combine(
         asyncResults,
         clipboardMetaFlow,
@@ -154,35 +173,35 @@ class SearchEvoViewModel : ViewModel() {
 
     private data class MetaBundle(
         val async: AsyncResults,
-        val clipboard: Pair<String, CopyDirectMatch?>,
+        val clipboard: ClipboardHint?,
         val browser: BrowserMeta,
         val shortcutScan: ShortcutScanMeta,
     )
 
     private data class SearchSettingsSlice(
         val engines: List<SearchEngine>,
-        val pinnedEngineIds: List<String>,
-        val engineUsageCounts: Map<String, Int>,
         val shortcuts: List<AppShortcutItem>,
         val pinnedShortcutIds: List<String>,
         val shortcutUsageCounts: Map<String, Int>,
-        val pinnedAppOrder: List<String>,
-        val hiddenPackages: Set<String>,
-        val localUsageCounts: Map<String, Int>,
-        val systemUsage: AppUsageSnapshot,
         val enableCalculator: Boolean,
         val enableContactsSearch: Boolean,
         val enableSmsSearch: Boolean,
         val disabledSections: Set<SearchSectionType>,
-        val enableClipboardHint: Boolean,
     )
 
-    private data class SearchCombineInput(
+    private data class AppResults(
         val query: String,
         val filter: SearchFilterTab,
-        val slice: SearchSettingsSlice,
-        val rawApps: List<RawInstalledApp>?,
-        val meta: MetaBundle,
+        val index: AppSearchIndex,
+        val matches: List<InstalledApp>,
+    )
+
+    private data class LocalResults(
+        val query: String = "",
+        val filter: SearchFilterTab = SearchFilterTab.ALL,
+        val shortcuts: List<AppShortcutItem> = emptyList(),
+        val browser: List<BrowserEntry> = emptyList(),
+        val systemSettings: List<SystemSettingItem> = emptyList(),
     )
 
     private data class AsyncSearchSettingsSlice(
@@ -192,23 +211,24 @@ class SearchEvoViewModel : ViewModel() {
         val contactUsageCounts: Map<Long, Int>,
     )
 
-    private val searchSettingsFlow = combine(settings, repository.recentAppUsage.state) { s, usage ->
+    private val appResults = combine(
+        queryFlow, _filter, app.appSearchIndex,
+        store.settingsFlow.map { SearchSectionType.APPS !in it.disabledSections }.distinctUntilChanged(),
+    ) { query, tab, index, enabled ->
+        val visible = enabled && (tab == SearchFilterTab.ALL || tab == SearchFilterTab.APPS)
+        AppResults(query, tab, index, if (visible) index.search(query) else emptyList())
+    }.flowOn(Dispatchers.Default)
+
+    private val searchSettingsFlow = settings.map { s ->
         SearchSettingsSlice(
-            engines = s.engines,
-            pinnedEngineIds = s.pinnedEngineIds,
-            engineUsageCounts = s.engineUsageCounts,
+            engines = sortEnginesByPriority(s.engines, s.pinnedEngineIds, s.engineUsageCounts),
             shortcuts = s.shortcuts,
             pinnedShortcutIds = s.pinnedShortcutIds,
             shortcutUsageCounts = s.shortcutUsageCounts,
-            pinnedAppOrder = s.pinnedAppOrder,
-            hiddenPackages = s.hiddenPackages,
-            localUsageCounts = s.usageCounts,
-            systemUsage = usage,
             enableCalculator = s.enableCalculator,
             enableContactsSearch = s.enableContactsSearch,
             enableSmsSearch = s.enableSmsSearch,
             disabledSections = s.disabledSections,
-            enableClipboardHint = s.enableClipboardHint,
         )
     }.distinctUntilChanged()
 
@@ -221,57 +241,24 @@ class SearchEvoViewModel : ViewModel() {
         )
     }.distinctUntilChanged()
 
-    val searchState: StateFlow<SearchUiState> = combine(
-        queryFlow,
-        _filter,
-        searchSettingsFlow,
-        repository.rawAppCatalog,
-        metaFlow,
-        ::SearchCombineInput,
-    ).mapLatest { input ->
-        withContext(Dispatchers.Default) {
-            computeSearchUiState(input)
-        }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = SearchUiState(),
-    )
+    // A cold shortcut/settings index or a large browser history must not hold up an app hit.
+    // Package changes also invalidate the installed-shortcut filter.
+    private val localResults = combine(
+        queryFlow, _filter, searchSettingsFlow, _allBrowserEntries, repository.rawAppCatalog,
+    ) { query, tab, slice, entries, _ ->
+        searchOtherSources(query, tab, slice, entries)
+    }.flowOn(Dispatchers.Default).onStart { emit(LocalResults()) }
 
-    private fun computeSearchUiState(input: SearchCombineInput): SearchUiState {
-        val q = input.query
-        val tab = input.filter
-        val slice = input.slice
-        val rawApps = input.rawApps
-        val usage = slice.systemUsage.rankingFor(rawApps.orEmpty(), slice.localUsageCounts)
-        val allApps = projectInstalledApps(rawApps.orEmpty(), slice.pinnedAppOrder, slice.hiddenPackages, usage.counts)
-        val meta = input.meta
-        val trimmed = q.trim()
-        val sortedEngines = sortEnginesByPriority(slice.engines, slice.pinnedEngineIds, slice.engineUsageCounts)
-        val tagged = EngineTags.resolve(trimmed, sortedEngines)
-        val visibleApps = if (SearchSectionType.APPS in slice.disabledSections) emptyList() else allApps.filterNot { it.isHidden }
-        val matchedApps = if (trimmed.isEmpty()) {
-            visibleApps
-        } else {
-            visibleApps.mapNotNull { item ->
-                val s = PinyinMatcher.score(trimmed, item.label, item.fullPinyin, item.initials, item.packageName)
-                if (s > 0) {
-                    val freqBoost = item.usageCount.coerceAtMost(30) * 160
-                    item to (s + freqBoost)
-                } else {
-                    null
-                }
-            }.sortedWith(
-                compareByDescending<Pair<InstalledApp, Int>> {
-                    it.first.label.equals(trimmed, ignoreCase = true) || it.first.packageName.equals(trimmed, ignoreCase = true)
-                }.thenByDescending { it.first.isPinned }
-                    .thenBy { it.first.pinOrder }
-                    .thenByDescending { it.second }
-                    .thenByDescending { it.first.usageCount }
-            ).map { it.first }
-        }
-
-        val installedShortcuts = if (SearchSectionType.SHORTCUTS in slice.disabledSections) emptyList() else {
+    private fun searchOtherSources(
+        query: String,
+        tab: SearchFilterTab,
+        slice: SearchSettingsSlice,
+        entries: List<BrowserEntry>,
+    ): LocalResults {
+        fun enabled(section: SearchSectionType) = section !in slice.disabledSections &&
+            (tab == SearchFilterTab.ALL || tab.section == section)
+        val trimmed = query.trim()
+        val installedShortcuts = if (!enabled(SearchSectionType.SHORTCUTS)) emptyList() else {
             slice.shortcuts.filter { sc -> sc.isShellShortcut || repository.isPackageInstalledOrFrozen(sc.packageName) }
         }
         val pinnedShortcutOrder = slice.pinnedShortcutIds.withIndex().associate { it.value to it.index }
@@ -297,44 +284,50 @@ class SearchEvoViewModel : ViewModel() {
             ).map { it.first }
         }
 
-        val calc = if (slice.enableCalculator) MathEvaluator.evaluateOrNull(trimmed) else null
-        val looksLikeUrl = tagged == null && trimmed.isDirectSearchUrl(allowBareDomain = tab != SearchFilterTab.FILES)
-
-        val contactsEnabled = slice.enableContactsSearch && SearchSectionType.CONTACTS !in slice.disabledSections
-        val smsEnabled = slice.enableSmsSearch && SearchSectionType.SMS !in slice.disabledSections
-        val browserEnabled = SearchSectionType.BROWSER !in slice.disabledSections
-        val settingsEnabled = SearchSectionType.SETTINGS !in slice.disabledSections
-        val filesEnabled = SearchSectionType.FILES !in slice.disabledSections
-
-        val matchedBrowser = if (!browserEnabled) {
+        val matchedBrowser = if (!enabled(SearchSectionType.BROWSER)) {
             emptyList()
         } else if (trimmed.isEmpty()) {
-            meta.browser.entries.take(24)
+            entries.take(24)
         } else {
-            meta.browser.entries.mapNotNull { entry ->
+            entries.mapNotNull { entry ->
                 val s = PinyinMatcher.score(trimmed, entry.title, entry.fullPinyin, entry.initials, "${entry.domain} ${entry.url}")
                 if (s > 0) entry to (s + (if (entry.isBookmark) 120 else 0) + entry.visitCount.coerceAtMost(40)) else null
             }.sortedByDescending { it.second }.map { it.first }.take(40)
         }
 
-        val matchedSettings = if (settingsEnabled && (tab == SearchFilterTab.SETTINGS || trimmed.isNotEmpty())) {
+        val matchedSettings = if (enabled(SearchSectionType.SETTINGS) && (tab == SearchFilterTab.SETTINGS || trimmed.isNotEmpty())) {
             LocalSearchIndex.searchSystemSettings(trimmed)
         } else {
             emptyList()
         }
+        return LocalResults(query, tab, matchedShortcuts, matchedBrowser, matchedSettings)
+    }
 
+    val searchState: StateFlow<SearchUiState> = combine(
+        appResults, localResults, searchSettingsFlow, metaFlow,
+    ) { apps, local, slice, meta ->
+        val q = apps.query
+        val tab = apps.filter
+        val trimmed = q.trim()
+        val tagged = EngineTags.resolve(trimmed, slice.engines)
+        val calc = if (slice.enableCalculator) MathEvaluator.evaluateOrNull(trimmed) else null
+        val looksLikeUrl = tagged == null && trimmed.isDirectSearchUrl(allowBareDomain = tab != SearchFilterTab.FILES)
+        val contactsEnabled = slice.enableContactsSearch && SearchSectionType.CONTACTS !in slice.disabledSections
+        val smsEnabled = slice.enableSmsSearch && SearchSectionType.SMS !in slice.disabledSections
+        val filesEnabled = SearchSectionType.FILES !in slice.disabledSections
+        val currentLocal = local.takeIf { it.query == q && it.filter == tab }
         val currentAsync = meta.async.takeIf { it.query == q && it.filter == tab }
-        return SearchUiState(
+        SearchUiState(
             query = q,
             filter = tab,
             calcResult = calc,
             isUrlQuery = looksLikeUrl,
             taggedEngine = tagged,
-            apps = matchedApps,
-            allAppsIncludingHidden = allApps,
-            appUsageStatus = usage.status,
-            shortcuts = matchedShortcuts,
-            browserEntries = matchedBrowser,
+            apps = apps.matches,
+            allAppsIncludingHidden = apps.index.all,
+            appUsageStatus = apps.index.usageStatus,
+            shortcuts = currentLocal?.shortcuts.orEmpty(),
+            browserEntries = currentLocal?.browser.orEmpty(),
             totalBrowserCount = meta.browser.entries.size,
             isSyncingBrowser = meta.browser.syncing,
             lastBrowserSyncNotice = meta.browser.notice,
@@ -342,13 +335,16 @@ class SearchEvoViewModel : ViewModel() {
             lastShortcutScanNotice = meta.shortcutScan.notice,
             contacts = if (contactsEnabled) currentAsync?.contacts.orEmpty() else emptyList(),
             smsList = if (smsEnabled) currentAsync?.sms.orEmpty() else emptyList(),
-            systemSettings = matchedSettings,
+            systemSettings = currentLocal?.systemSettings.orEmpty(),
             localFiles = if (filesEnabled) currentAsync?.files.orEmpty() else emptyList(),
-            clipboardText = if (slice.enableClipboardHint) meta.clipboard.first else "",
-            clipboardDirectMatch = if (slice.enableClipboardHint) meta.clipboard.second else null,
-            isLoadingApps = rawApps == null,
+            clipboard = meta.clipboard,
+            isLoadingApps = apps.index.loading,
         )
-    }
+    }.flowOn(Dispatchers.Default).stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = SearchUiState(),
+    )
 
     init {
         viewModelScope.launch {
@@ -363,38 +359,17 @@ class SearchEvoViewModel : ViewModel() {
             combine(queryFlow.debounce(110), _filter, asyncSettingsFlow, refreshVersion) { q, tab, s, _ -> Triple(q, tab, s) }
                 .collectLatest { (q, tab, s) ->
                     val hasQuery = q.isNotBlank()
-                    val contactsEnabled = s.enableContactsSearch && SearchSectionType.CONTACTS !in s.disabledSections
-                    val smsEnabled = s.enableSmsSearch && SearchSectionType.SMS !in s.disabledSections
-                    val filesEnabled = SearchSectionType.FILES !in s.disabledSections
+                    fun enabled(section: SearchSectionType) = section !in s.disabledSections &&
+                        (tab == SearchFilterTab.ALL || tab.section == section)
+                    val contactsEnabled = s.enableContactsSearch && enabled(SearchSectionType.CONTACTS)
+                    val smsEnabled = s.enableSmsSearch && enabled(SearchSectionType.SMS)
+                    val filesEnabled = enabled(SearchSectionType.FILES)
                     val contacts = if (contactsEnabled && (hasQuery || tab == SearchFilterTab.CONTACTS)) {
                         repository.searchContacts(q, s.contactUsageCounts)
                     } else emptyList()
                     val sms = if (smsEnabled && (hasQuery || tab == SearchFilterTab.SMS)) repository.searchSms(q) else emptyList()
                     val files = if (filesEnabled && (hasQuery || tab == SearchFilterTab.FILES)) repository.searchLocalFiles(q) else emptyList()
                     asyncResults.value = AsyncResults(q, tab, contacts, sms, files)
-                }
-        }
-
-        viewModelScope.launch {
-            combine(
-                _clipboardText,
-                settings.map { it.enableClipboardHint }.distinctUntilChanged(),
-                repository.rawAppCatalog,
-            ) { clip, enabled, _ -> clip to enabled }
-                .collectLatest { (clip, enabled) ->
-                    if (!enabled || clip.isBlank()) {
-                        _clipboardDirectMatch.value = null
-                        return@collectLatest
-                    }
-                    if (_clipboardDirectMatch.value?.sourceText != clip) {
-                        _clipboardDirectMatch.value = null
-                    }
-                    val resolved = withContext(Dispatchers.IO) {
-                        repository.resolveCopyDirect(clip)
-                    }
-                    if (_clipboardText.value == clip) {
-                        _clipboardDirectMatch.value = resolved
-                    }
                 }
         }
     }
@@ -408,11 +383,7 @@ class SearchEvoViewModel : ViewModel() {
     }
 
     fun refreshClipboard() {
-        val next = repository.readClipboardText()
-        if (next != _clipboardText.value) {
-            _clipboardDirectMatch.value = null
-            _clipboardText.value = next
-        }
+        _clipboardText.value = repository.readClipboardText()
     }
 
     fun launchCopyDirect(match: CopyDirectMatch): Boolean = repository.launchCopyDirect(match)
@@ -571,22 +542,6 @@ class SearchEvoViewModel : ViewModel() {
 
     fun setEnableGlassBlur(enabled: Boolean) {
         viewModelScope.launch { store.update { it.copy(enableGlassBlur = enabled) } }
-    }
-
-    fun setOverlayBgBlurMode(mode: OverlayBackgroundBlurMode) {
-        viewModelScope.launch { store.setOverlayBgBlurMode(mode) }
-    }
-
-    fun setOverlayBlurRadiusDp(radiusDp: Int) {
-        viewModelScope.launch { store.setOverlayBlurRadiusDp(radiusDp) }
-    }
-
-    fun setOverlayBlurPreset(preset: OverlayBlurPreset) {
-        viewModelScope.launch { store.setOverlayBlurPreset(preset) }
-    }
-
-    fun setOverlayStrokeStyle(style: OverlayStrokeStyle) {
-        viewModelScope.launch { store.setOverlayStrokeStyle(style) }
     }
 
     fun setEnableContactsSearch(enabled: Boolean) {

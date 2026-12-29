@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -20,23 +21,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.searchevo.miuix.R
 import com.searchevo.miuix.data.BrowserEntry
 import com.searchevo.miuix.data.ContactItem
+import com.searchevo.miuix.data.CopyDirectMatch
 import com.searchevo.miuix.data.LocalFileItem
 import com.searchevo.miuix.data.LocalSearchIndex
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.SystemSettingItem
+import com.searchevo.miuix.ui.ClipboardHint
+import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
 import top.yukonga.miuix.kmp.icon.symbol.Contacts
 import top.yukonga.miuix.kmp.icon.symbol.Copy
+import top.yukonga.miuix.kmp.icon.symbol.Cut
 import top.yukonga.miuix.kmp.icon.symbol.File
+import top.yukonga.miuix.kmp.icon.symbol.Link
 import top.yukonga.miuix.kmp.icon.symbol.OpenWithOtherApp
 import top.yukonga.miuix.kmp.icon.symbol.Phone
 import top.yukonga.miuix.kmp.icon.symbol.Settings
@@ -44,6 +52,56 @@ import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollHorizontal
+
+@Composable
+internal fun ClipboardHintActions(
+    hint: ClipboardHint,
+    onOpenUrl: (String) -> Unit,
+    onLaunchCopyDirect: (CopyDirectMatch) -> Unit,
+    onOpenJieba: (String) -> Unit,
+    iconTint: Color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+) {
+    val match = hint.directMatch
+    val url = hint.url
+    if (match != null) {
+        ClipboardActionButton(match.appName) { onLaunchCopyDirect(match) }
+    } else if (hint.text != url) {
+        IconButton(onClick = { onOpenJieba(hint.text) }) {
+            EvoSymbolIcon(MiuixIcons.Symbol.Cut, stringResource(R.string.tools_segment_text), tint = iconTint, size = EvoIcons.SizeRow)
+        }
+    }
+    if (url != null) {
+        val label = stringResource(R.string.clipboard_open_link)
+        if (match == null) {
+            ClipboardActionButton(label) { onOpenUrl(url) }
+        } else {
+            // Keep the web link reachable alongside an app-specific action on narrow screens.
+            IconButton(onClick = { onOpenUrl(url) }) {
+                EvoSymbolIcon(MiuixIcons.Symbol.Link, label, tint = iconTint, size = EvoIcons.SizeRow)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClipboardActionButton(label: String, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = Modifier.widthIn(max = 132.dp),
+        minHeight = 40.dp,
+        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text = label,
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onSecondaryVariant,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
 
 @Composable
 fun TaggedEngineResultRow(
@@ -80,7 +138,8 @@ fun EngineTagHintsRow(
     containerColor: Color = MiuixTheme.colorScheme.surfaceContainer,
 ) {
     LazyRow(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().overScrollHorizontal(),
+        overscrollEffect = null,
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

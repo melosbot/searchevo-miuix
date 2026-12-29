@@ -6,33 +6,44 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,8 +53,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,14 +87,18 @@ import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.blur.textureBlur
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.Paste
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollHorizontal
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
@@ -148,7 +168,6 @@ class ScreenContentActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScreenContentWorkbench(
     enableGlassBlur: Boolean,
@@ -168,17 +187,19 @@ private fun ScreenContentWorkbench(
     val inputState = rememberTextFieldState(initialText)
     val inputText = inputState.text.toString()
     var singleCharMode by remember(initialSingleChar) { mutableStateOf(initialSingleChar) }
-    var tokens by remember { mutableStateOf<List<String>>(emptyList()) }
-    val selectedIndices = remember { mutableStateListOf<Int>() }
+    var tokens by remember(inputText, singleCharMode) { mutableStateOf<List<String>>(emptyList()) }
+    val selectedIndices = remember(inputText, singleCharMode) { mutableStateListOf<Int>() }
     val accRunning by EvoAccessibilityService.isRunning.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
     val scrollBehavior = MiuixScrollBehavior()
-    val backdrop = rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface)
-    val activeBackdrop = if (enableGlassBlur) backdrop else null
+    val listState = rememberLazyListState()
+    val surface = MiuixTheme.colorScheme.surface
+    val backdrop = if (enableGlassBlur && isRuntimeShaderSupported()) {
+        rememberLayerBackdrop(backgroundColor = surface)
+    } else null
 
     LaunchedEffect(inputText, singleCharMode) {
-        selectedIndices.clear()
         tokens = SearchEvoApp.instance.jiebaSegmenter.segment(inputText, singleCharMode)
     }
 
@@ -190,59 +211,28 @@ private fun ScreenContentWorkbench(
         }
     }
 
-    Scaffold(
-        containerColor = Color.Transparent,
-        snackbarHost = { SnackbarHost(state = snackbarHostState) },
-        topBar = {
-            GlassTopAppBar(
-                title = "屏幕取词与分词",
-                expandable = false,
-                progressiveBlur = enableGlassBlur,
-                backdrop = activeBackdrop,
-                scrollBehavior = scrollBehavior,
-                navigationIcon = {
-                    GlassIconButton(onClick = onBack, modifier = Modifier.padding(start = 12.dp)) {
-                        EvoSymbolIcon(
-                            symbol = MiuixIcons.Symbol.Back,
-                            contentDescription = "返回",
-                            tint = MiuixTheme.colorScheme.onBackground,
-                            size = EvoIcons.SizeGlassTopBar,
-                        )
-                    }
-                },
-                actions = {
-                    GlassIconButton(
-                        onClick = {
-                            val clip = onReadClipboard()
-                            if (clip.isNotBlank()) inputState.setTextAndPlaceCursorAtEnd(clip)
-                        },
-                        modifier = Modifier.padding(end = 12.dp),
-                    ) {
-                        EvoSymbolIcon(
-                            symbol = MiuixIcons.Symbol.Paste,
-                            contentDescription = "粘贴剪贴板",
-                            tint = MiuixTheme.colorScheme.onBackground,
-                            size = EvoIcons.SizeGlassTopBar,
-                        )
-                    }
-                },
-            )
-        },
-        bottomBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.95f))
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-            ) {
+    // Leave room for the editor when the IME and both bars would occupy almost the whole window.
+    val window = LocalWindowInfo.current
+    val safe = WindowInsets.safeDrawing.asPaddingValues()
+    val pinActions by remember(window, safe) {
+        derivedStateOf {
+            window.containerDpSize.height - safe.calculateTopPadding() - safe.calculateBottomPadding() >= 240.dp
+        }
+    }
+    val actions: @Composable () -> Unit =
+        {
+            WorkbenchBottomBar(if (pinActions) backdrop else null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = if (selectedIndices.isEmpty()) "未选词（默认操作全文）" else "已选：${selectedText.take(28)}",
+                        text = if (selectedIndices.isEmpty()) {
+                            stringResource(R.string.window_tokens_all)
+                        } else {
+                            stringResource(R.string.window_tokens_selected, selectedIndices.size, selectedText.take(28))
+                        },
                         style = MiuixTheme.textStyles.footnote1,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         maxLines = 1,
@@ -250,7 +240,12 @@ private fun ScreenContentWorkbench(
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
-                        text = if (selectedIndices.size == tokens.size && tokens.isNotEmpty()) "清空" else "全选",
+                        text = stringResource(
+                            if (selectedIndices.size == tokens.size && tokens.isNotEmpty()) R.string.window_clear_selection
+                            else R.string.window_select_all,
+                        ),
+                        enabled = tokens.isNotEmpty(),
+                        minHeight = 48.dp,
                         onClick = {
                             if (selectedIndices.size == tokens.size) {
                                 selectedIndices.clear()
@@ -262,7 +257,9 @@ private fun ScreenContentWorkbench(
                         insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     )
                     TextButton(
-                        text = "复制",
+                        text = stringResource(R.string.window_copy),
+                        enabled = selectedText.isNotBlank(),
+                        minHeight = 48.dp,
                         onClick = {
                             if (selectedText.isNotBlank()) {
                                 onCopy(selectedText)
@@ -282,9 +279,11 @@ private fun ScreenContentWorkbench(
                     )
                 }
 
-                Spacer(Modifier.height(8.dp))
-
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(
+                    modifier = Modifier.overScrollHorizontal(),
+                    overscrollEffect = null,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     items(engines, key = { it.id }) { engine ->
                         EngineItemChip(
                             engine = engine,
@@ -298,13 +297,60 @@ private fun ScreenContentWorkbench(
                     }
                 }
             }
+        }
+
+    Scaffold(
+        modifier = Modifier.imePadding(),
+        containerColor = surface,
+        snackbarHost = { SnackbarHost(state = snackbarHostState) },
+        topBar = {
+            GlassTopAppBar(
+                title = "屏幕取词与分词",
+                isContentScrolled = listState.canScrollBackward,
+                expandable = false,
+                modifier = if (backdrop == null) Modifier.background(surface) else Modifier,
+                progressiveBlur = backdrop != null,
+                backdrop = backdrop,
+                scrollBehavior = scrollBehavior,
+                navigationIcon = {
+                    GlassIconButton(onClick = onBack) {
+                        EvoSymbolIcon(
+                            symbol = MiuixIcons.Symbol.Back,
+                            contentDescription = "返回",
+                            tint = MiuixTheme.colorScheme.onBackground,
+                            size = EvoIcons.SizeGlassTopBar,
+                        )
+                    }
+                },
+                actions = {
+                    GlassIconButton(
+                        onClick = {
+                            val clip = onReadClipboard()
+                            if (clip.isNotBlank()) inputState.setTextAndPlaceCursorAtEnd(clip)
+                        },
+                    ) {
+                        EvoSymbolIcon(
+                            symbol = MiuixIcons.Symbol.Paste,
+                            contentDescription = "粘贴剪贴板",
+                            tint = MiuixTheme.colorScheme.onBackground,
+                            size = EvoIcons.SizeGlassTopBar,
+                        )
+                    }
+                },
+            )
         },
+        bottomBar = { if (pinActions) actions() },
     ) { padding ->
+        val direction = LocalLayoutDirection.current
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .consumeWindowInsets(padding)
-                .layerBackdrop(backdrop),
+                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
+                .padding(
+                    start = padding.calculateStartPadding(direction),
+                    end = padding.calculateEndPadding(direction),
+                ),
             contentAlignment = Alignment.TopCenter,
         ) {
             val cardModifier = Modifier
@@ -312,15 +358,17 @@ private fun ScreenContentWorkbench(
                 .padding(horizontal = 12.dp)
                 .padding(bottom = 12.dp)
             LazyColumn(
+                state = listState,
                 modifier = Modifier
-                    .fillMaxSize()
                     .widthIn(max = 760.dp)
+                    .fillMaxSize()
                     .scrollEndHaptic()
                     .overScrollVertical(onOffsetChanged = { scrollBehavior.state.overscrollOffset = it })
                     .nestedScroll(scrollBehavior.nestedScrollConnection),
+                overscrollEffect = null,
                 contentPadding = PaddingValues(
                     top = padding.calculateTopPadding() + 8.dp,
-                    bottom = padding.calculateBottomPadding() + 14.dp,
+                    bottom = padding.calculateBottomPadding() + 16.dp,
                 ),
             ) {
                 if (initialParagraphs.isEmpty() && !accRunning) {
@@ -334,7 +382,7 @@ private fun ScreenContentWorkbench(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "未开启无障碍屏幕取词服务",
+                                        text = stringResource(R.string.window_content_disabled),
                                         style = MiuixTheme.textStyles.body1,
                                         fontWeight = FontWeight.SemiBold,
                                     )
@@ -374,12 +422,15 @@ private fun ScreenContentWorkbench(
                                                 if (active) MiuixTheme.colorScheme.tertiaryContainer
                                                 else MiuixTheme.colorScheme.surfaceContainerHigh
                                             )
-                                            .clickable { inputState.setTextAndPlaceCursorAtEnd(para) }
+                                            .selectable(selected = active) { inputState.setTextAndPlaceCursorAtEnd(para) }
+                                            .heightIn(min = 48.dp)
                                             .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.CenterStart,
                                     ) {
                                         Text(
                                             text = para,
                                             style = MiuixTheme.textStyles.body2,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                             color = if (active) MiuixTheme.colorScheme.onTertiaryContainer else MiuixTheme.colorScheme.onSurface,
                                             maxLines = 3,
                                             overflow = TextOverflow.Ellipsis,
@@ -411,11 +462,11 @@ private fun ScreenContentWorkbench(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().selectableGroup(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 TextButton(
-                                    text = if (!singleCharMode) "Jieba 智能分词 ✓" else "Jieba 智能分词",
+                                    text = stringResource(R.string.window_smart_segment),
                                     onClick = {
                                         if (singleCharMode) {
                                             singleCharMode = false
@@ -423,17 +474,24 @@ private fun ScreenContentWorkbench(
                                         }
                                     },
                                     colors = if (!singleCharMode) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
-                                    modifier = Modifier.weight(1f),
+                                    textStyle = if (!singleCharMode) MiuixTheme.textStyles.headline2 else MiuixTheme.textStyles.body1,
+                                    insideMargin = PaddingValues(8.dp),
+                                    minHeight = 48.dp,
+                                    modifier = Modifier.weight(1f).semantics { selected = !singleCharMode },
                                 )
                                 TextButton(
-                                    text = if (singleCharMode) "单字拆分模式 ✓" else "单字拆分模式",
+                                    text = stringResource(R.string.window_split_characters),
                                     onClick = {
-                                        val next = !singleCharMode
-                                        singleCharMode = next
-                                        onToggleSingleChar(next)
+                                        if (!singleCharMode) {
+                                            singleCharMode = true
+                                            onToggleSingleChar(true)
+                                        }
                                     },
                                     colors = if (singleCharMode) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
-                                    modifier = Modifier.weight(1f),
+                                    textStyle = if (singleCharMode) MiuixTheme.textStyles.headline2 else MiuixTheme.textStyles.body1,
+                                    insideMargin = PaddingValues(8.dp),
+                                    minHeight = 48.dp,
+                                    modifier = Modifier.weight(1f).semantics { selected = singleCharMode },
                                 )
                             }
                         }
@@ -474,7 +532,31 @@ private fun ScreenContentWorkbench(
                         }
                     }
                 }
+                if (!pinActions) item { actions() }
             }
         }
+    }
+}
+
+@Composable
+private fun WorkbenchBottomBar(backdrop: Backdrop?, content: @Composable ColumnScope.() -> Unit) {
+    val surface = MiuixTheme.colorScheme.surface
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+        // Both bars sample only the workbench. Keep the controls out of the blur layer.
+        Box(
+            if (backdrop == null) Modifier.matchParentSize().background(surface)
+            else Modifier.matchParentSize()
+                .textureBlur(backdrop, RectangleShape, blurRadius = 25f)
+                .background(surface.copy(alpha = 0.8f)),
+        )
+        Column(
+            modifier = Modifier
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                .widthIn(max = 760.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content,
+        )
     }
 }

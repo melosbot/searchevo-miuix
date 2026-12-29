@@ -5,69 +5,65 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.searchevo.miuix.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.InfiniteProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
-import top.yukonga.miuix.kmp.glass.GlassDialogButton
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
-import top.yukonga.miuix.kmp.glass.GlassTextField
-import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.Photos
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollHorizontal
+import top.yukonga.miuix.kmp.utils.overScrollVertical
 
 private val IconCellShape = RoundedCornerShape(12.dp)
-private val SwatchShape = RoundedCornerShape(8.dp)
-private val SwatchDotShape = RoundedCornerShape(4.dp)
 
-/**
- * Unified icon chooser supporting two modes:
- * 1) Direct image picking from system gallery (+ optional reset to default).
- * 2) Built-in vector icon library: full Miuix Icons Symbol (580) + full Lucide 1.92.0 (2,197),
- *    loaded asynchronously off the main thread with debounced background filtering and
- *    11 badge/transparent color styles.
- *
- * Always kept composed per Miuix GlassBottomSheet lifecycle rules.
- */
+/** Gallery or built-in Miuix Icons Symbol (920) and Lucide (2,197), with selectable badge styles. */
 @Composable
 fun IconPickerSheet(
     show: Boolean,
@@ -80,217 +76,130 @@ fun IconPickerSheet(
     onIconSaved: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    var isMounted by remember { mutableStateOf(false) }
-    var packTab by remember { mutableIntStateOf(0) } // 0 = Miuix Icons, 1 = Lucide
+    var packTab by remember { mutableIntStateOf(0) }
     var selectedStyle by remember { mutableStateOf(IconBadgeStyle.OCEAN_BLUE) }
-    var isSaving by remember { mutableStateOf(false) }
-    val searchState = rememberTextFieldState()
-
-    var miuixEntries by remember { mutableStateOf(MiuixIconsCatalog.peekCached().orEmpty()) }
-    var lucideEntries by remember { mutableStateOf(LucideIconsCatalog.peekCached().orEmpty()) }
-    var filteredMiuix by remember { mutableStateOf(miuixEntries) }
-    var filteredLucide by remember { mutableStateOf(lucideEntries) }
-    var miuixLoading by remember { mutableStateOf(false) }
-    var lucideLoading by remember { mutableStateOf(false) }
-
-    val miuixGridState = rememberLazyGridState()
-    val lucideGridState = rememberLazyGridState()
-
-    LaunchedEffect(show) {
-        if (show) {
-            isMounted = true
-            isSaving = false
-        }
-    }
-
-    // Load Miuix catalog off the main thread on first open so opening spring animation never drops frames.
-    LaunchedEffect(isMounted) {
-        if (isMounted && miuixEntries.isEmpty() && !miuixLoading) {
-            miuixLoading = true
-            miuixEntries = MiuixIconsCatalog.load()
-            miuixLoading = false
-        }
-    }
-
-    // Load full Lucide 1.92.0 catalog lazily on Dispatchers.IO when switching to Lucide tab (or after Miuix settles).
-    LaunchedEffect(isMounted, packTab) {
-        if (isMounted && packTab == 1 && lucideEntries.isEmpty() && !lucideLoading) {
-            lucideLoading = true
-            lucideEntries = LucideIconsCatalog.load(context)
-            lucideLoading = false
-        }
-    }
-
-    // Debounced off-main-thread filtering against pre-lowercased searchBlob so typing stays 120fps.
-    val rawQuery = searchState.text.toString()
-    LaunchedEffect(isMounted, packTab, rawQuery, miuixEntries, lucideEntries) {
-        if (!isMounted) return@LaunchedEffect
-        val q = rawQuery.trim().lowercase()
-        if (q.isNotEmpty()) delay(80L)
-        if (packTab == 0) {
-            val next = if (q.isEmpty()) {
-                miuixEntries
-            } else {
-                withContext(Dispatchers.Default) {
-                    val tokens = q.split(' ').filter { it.isNotEmpty() }
-                    miuixEntries.filter { entry -> tokens.all { it in entry.searchBlob } }
-                }
-            }
-            filteredMiuix = next
-            if (q.isNotEmpty()) miuixGridState.scrollToItem(0)
-        } else {
-            val next = if (q.isEmpty()) {
-                lucideEntries
-            } else {
-                withContext(Dispatchers.Default) {
-                    val tokens = q.split(' ').filter { it.isNotEmpty() }
-                    lucideEntries.filter { entry -> tokens.all { it in entry.searchBlob } }
-                }
-            }
-            filteredLucide = next
-            if (q.isNotEmpty()) lucideGridState.scrollToItem(0)
-        }
-    }
-
+    var save by remember(show, iconStorageKey) { mutableStateOf<(suspend () -> String?)?>(null) }
+    val saving = save != null
     GlassBottomSheet(
         show = show,
         onDismissRequest = onDismiss,
-        onDismissFinished = {
-            if (!show) {
-                isMounted = false
-                isSaving = false
-                searchState.setTextAndPlaceCursorAtEnd("")
-            }
-        },
+        allowDismiss = !saving,
         backdrop = backdrop,
-        progressiveBlur = false,
-        title = "更换图标",
-    ) { _ ->
-        if (!isMounted) return@GlassBottomSheet
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(600.dp)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // Section 1: Direct photo pick (+ optional reset)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GlassDialogButton(
+        title = stringResource(R.string.editor_icon_title),
+    ) { innerPadding ->
+        val focus = LocalFocusManager.current
+        val searchState = rememberTextFieldState()
+        val miuixGrid = rememberLazyGridState()
+        val lucideGrid = rememberLazyGridState()
+        val stylesList = rememberLazyListState(initialFirstVisibleItemIndex = selectedStyle.ordinal)
+        val isMiuix = packTab == 0
+        val packName = if (isMiuix) "Miuix" else "Lucide"
+        val key = iconStorageKey.ifBlank { "custom" }
+        // Saving or resetting changes the owner's draft before the closing animation is over.
+        var showReset by remember { mutableStateOf(hasCustomIcon) }
+        LaunchedEffect(show, iconStorageKey) { if (show) showReset = hasCustomIcon }
+        var saveFailed by remember { mutableStateOf(false) }
+        var miuix by remember { mutableStateOf(MiuixIconsCatalog.peekCached()) }
+        var lucide by remember { mutableStateOf(LucideIconsCatalog.peekCached()) }
+        var retry by remember { mutableIntStateOf(0) }
+
+        // Null means not loaded, empty means failed. Cancellation never leaves a busy latch set.
+        LaunchedEffect(show, packTab, retry) {
+            if (!show) return@LaunchedEffect
+            if (isMiuix && miuix == null) {
+                miuix = loadIconCatalog { MiuixIconsCatalog.load() }
+            } else if (!isMiuix && lucide == null) {
+                lucide = loadIconCatalog { LucideIconsCatalog.load(context) }
+            }
+        }
+        LaunchedEffect(save) {
+            val write = save ?: return@LaunchedEffect
+            saveFailed = false
+            val path = try {
+                write()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            save = null
+            if (path == null) {
+                saveFailed = true
+            } else {
+                onIconSaved(path)
+                onDismiss()
+            }
+        }
+
+        val query = searchState.text.toString().trim().lowercase()
+        val miuixMatches = if (isMiuix) filteredIcons(miuix, query, show) { it.searchBlob } else null
+        val lucideMatches = if (!isMiuix) filteredIcons(lucide, query, show) { it.searchBlob } else null
+        val loaded = if (isMiuix) miuix else lucide
+        val matches = if (isMiuix) miuixMatches else lucideMatches
+        val gallery: @Composable () -> Unit = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                EditorActionButton(
+                    text = stringResource(R.string.editor_icon_gallery),
                     onClick = {
+                        focus.clearFocus()
                         onDismiss()
                         onPickFromGallery()
                     },
                     role = GlassDialogButtonRole.Primary,
+                    enabled = !saving,
                     modifier = Modifier.weight(1f),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        EvoSymbolIcon(
-                            symbol = MiuixIcons.Symbol.Photos,
-                            contentDescription = null,
-                            tint = MiuixTheme.colorScheme.onPrimary,
-                            size = 18.dp,
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "直接取图（相册）",
-                            style = MiuixTheme.textStyles.button,
-                            color = MiuixTheme.colorScheme.onPrimary,
-                        )
-                    }
-                }
-                if (hasCustomIcon && onResetDefault != null) {
-                    GlassDialogButton(
+                )
+                if (showReset && onResetDefault != null) {
+                    EditorActionButton(
+                        text = stringResource(R.string.editor_reset),
                         onClick = {
+                            focus.clearFocus()
                             onResetDefault()
                             onDismiss()
                         },
-                        role = GlassDialogButtonRole.Normal,
-                    ) {
-                        Text(
-                            text = "恢复默认",
-                            style = MiuixTheme.textStyles.button,
-                            color = MiuixTheme.colorScheme.onSurface,
-                        )
-                    }
+                        enabled = !saving,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
-
-            // Section 2: Icon library (full Miuix Icons + full Lucide)
+        }
+        val tabs: @Composable () -> Unit = {
             SheetGlassTabRow(
                 tabs = listOf(
-                    "Miuix (${if (miuixEntries.isNotEmpty()) miuixEntries.size else MiuixIconsCatalog.TOTAL_COUNT})",
-                    "Lucide (${if (lucideEntries.isNotEmpty()) lucideEntries.size else LucideIconsCatalog.TOTAL_COUNT})",
+                    stringResource(R.string.editor_icon_pack, "Miuix", MiuixIconsCatalog.TOTAL_COUNT),
+                    stringResource(R.string.editor_icon_pack, "Lucide", LucideIconsCatalog.TOTAL_COUNT),
                 ),
                 selectedIndex = packTab,
-                onSelect = { packTab = it },
+                onSelect = { if (!saving) packTab = it },
                 backdrop = backdrop,
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            GlassTextField(
-                state = searchState,
-                label = "搜索图标（中文 / 英文，如：终端、wifi、设置）…",
-                useLabelAsPlaceholder = true,
-                lineLimits = TextFieldLineLimits.SingleLine,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            // Badge style swatches
+        }
+        val swatches: @Composable () -> Unit = {
             LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                state = stylesList,
+                modifier = Modifier.fillMaxWidth().selectableGroup().overScrollHorizontal(),
+                overscrollEffect = null,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 items(IconBadgeStyle.entries, key = { it.name }) { style ->
-                    val selected = style == selectedStyle
+                    val selected = selectedStyle == style
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier
-                            .clip(SwatchShape)
-                            .clickable { selectedStyle = style }
-                            .padding(horizontal = 3.dp, vertical = 2.dp),
+                            .widthIn(min = 50.dp)
+                            .clip(IconCellShape)
+                            .selectable(selected, enabled = !saving, role = Role.RadioButton) { selectedStyle = style }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                     ) {
-                        val swatchBg = if (style.transparentBg) {
-                            Modifier
-                                .size(28.dp)
-                                .clip(SwatchShape)
-                                .background(
-                                    if (style == IconBadgeStyle.TRANSPARENT_WHITE) Color(0xFF1F2937)
-                                    else Color(0xFFE5E7EB),
-                                    SwatchShape,
-                                )
-                        } else {
-                            Modifier
-                                .size(28.dp)
-                                .clip(SwatchShape)
-                                .background(IconLibraryRenderer.styleBrushes.getValue(style), SwatchShape)
+                        val ring = if (selected) Modifier.border(2.dp, MiuixTheme.colorScheme.primary, IconCellShape) else Modifier
+                        Box(ring.padding(4.dp)) {
+                            IconBadgePreviewBox(style = style, size = 28.dp) { _, glyph ->
+                                Box(Modifier.size(8.dp).background(glyph, CircleShape))
+                            }
                         }
-                        Box(
-                            modifier = swatchBg.border(
-                                width = if (selected) 2.dp else 0.75.dp,
-                                color = if (selected) MiuixTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.28f),
-                                shape = SwatchShape,
-                            ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(SwatchDotShape)
-                                    .background(Color(style.glyphArgb), SwatchDotShape),
-                            )
-                        }
-                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = style.label,
                             style = MiuixTheme.textStyles.footnote2,
@@ -301,125 +210,101 @@ fun IconPickerSheet(
                     }
                 }
             }
-
-            // Virtualized icon grid with separate scroll state per pack
-            val isLoading = (packTab == 0 && miuixLoading) || (packTab == 1 && lucideLoading)
-            val isEmptyResult = !isLoading && (
-                (packTab == 0 && filteredMiuix.isEmpty()) ||
-                    (packTab == 1 && filteredLucide.isEmpty())
-                )
-
-            if (isLoading) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = if (packTab == 0) "正在加载 Miuix 图标库…" else "正在加载 Lucide 全量图标库…",
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-            } else if (isEmptyResult) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "未找到匹配的图标，试试换个关键词",
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-            } else if (packTab == 0) {
+        }
+        BoxWithConstraints(Modifier.editorSheetBody(innerPadding).heightIn(max = 640.dp)) {
+            val labelSize = MiuixTheme.textStyles.footnote2.fontSize
+            val labelDp = with(LocalDensity.current) { labelSize.toDp() }
+            // With the IME open, move optional controls into the grid rather than crushing the results.
+            val compact = maxHeight < 300.dp + labelDp * 6
+            val short = maxHeight < 138.dp + labelDp * 4
+            LaunchedEffect(query) {
+                val first = if (compact && query.isNotEmpty()) 1 else 0
+                miuixGrid.requestScrollToItem(first)
+                lucideGrid.requestScrollToItem(first)
+            }
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!compact) gallery()
+                if (!short) tabs()
+                SheetFilterField(searchState, stringResource(R.string.editor_icon_search))
+                if (!compact) swatches()
+                if (saving) EditorNote(stringResource(R.string.editor_icon_saving))
+                if (saveFailed) EditorNote(stringResource(R.string.editor_icon_save_failed), isError = true)
                 LazyVerticalGrid(
-                    state = miuixGridState,
-                    columns = GridCells.Adaptive(minSize = 68.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
+                    state = if (isMiuix) miuixGrid else lucideGrid,
+                    columns = GridCells.Adaptive(minSize = maxOf(66.dp, labelDp * 4 + 10.dp)),
+                    modifier = Modifier.fillMaxWidth().weight(1f).overScrollVertical(),
+                    overscrollEffect = null,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     contentPadding = PaddingValues(bottom = 16.dp),
                 ) {
-                    items(
-                        items = filteredMiuix,
-                        key = { "miuix_${it.id}" },
-                        contentType = { "miuix_icon" },
-                    ) { entry ->
-                        IconLibraryGridCell(
-                            label = entry.label,
-                            onClick = {
-                                if (isSaving) return@IconLibraryGridCell
-                                isSaving = true
-                                scope.launch {
-                                    val saved = IconLibraryRenderer.saveMiuixIcon(
-                                        context = context,
-                                        entry = entry,
-                                        style = selectedStyle,
-                                        key = iconStorageKey.ifBlank { "custom" },
-                                    )
-                                    isSaving = false
-                                    if (saved != null) {
-                                        onIconSaved(saved)
-                                        onDismiss()
-                                    }
-                                }
-                            },
-                        ) {
-                            MiuixLibraryIconPreview(
-                                entry = entry,
-                                style = selectedStyle,
-                                size = 42.dp,
-                            )
+                    if (compact) {
+                        item(key = "controls", span = { GridItemSpan(maxLineSpan) }, contentType = "controls") {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                if (short) tabs()
+                                gallery()
+                                swatches()
+                            }
                         }
                     }
-                }
-            } else {
-                LazyVerticalGrid(
-                    state = lucideGridState,
-                    columns = GridCells.Adaptive(minSize = 68.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                ) {
-                    items(
-                        items = filteredLucide,
-                        key = { "lucide_${it.id}" },
-                        contentType = { "lucide_icon" },
-                    ) { entry ->
-                        IconLibraryGridCell(
-                            label = entry.label,
-                            onClick = {
-                                if (isSaving) return@IconLibraryGridCell
-                                isSaving = true
-                                scope.launch {
-                                    val saved = IconLibraryRenderer.saveLucideIcon(
-                                        context = context,
-                                        entry = entry,
-                                        style = selectedStyle,
-                                        key = iconStorageKey.ifBlank { "custom" },
-                                    )
-                                    isSaving = false
-                                    if (saved != null) {
-                                        onIconSaved(saved)
-                                        onDismiss()
+                    when {
+                        loaded != null && loaded.isEmpty() -> item(key = "failed", span = { GridItemSpan(maxLineSpan) }) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                EditorNote(stringResource(R.string.editor_icon_load_failed, packName), isError = true)
+                                SheetTextAction(stringResource(R.string.editor_icon_retry), {
+                                    if (isMiuix) miuix = null else lucide = null
+                                    retry++
+                                })
+                            }
+                        }
+                        matches == null -> item(key = "loading", span = { GridItemSpan(maxLineSpan) }) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            ) {
+                                InfiniteProgressIndicator(color = MiuixTheme.colorScheme.primary, size = 20.dp)
+                                EditorNote(stringResource(R.string.editor_icon_loading, packName))
+                            }
+                        }
+                        matches.isEmpty() -> item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                            EditorNote(stringResource(R.string.editor_icon_empty))
+                        }
+                        isMiuix -> items(
+                            miuixMatches.orEmpty(), key = { "miuix_${it.id}" }, contentType = { "miuix" },
+                        ) { entry ->
+                            IconLibraryGridCell(
+                                label = entry.label,
+                                enabled = show && !saving,
+                                onClick = {
+                                    if (save == null) {
+                                        val style = selectedStyle
+                                        save = { IconLibraryRenderer.saveMiuixIcon(context, entry, style, key) }
                                     }
-                                }
-                            },
-                        ) {
-                            LucideLibraryIconPreview(
-                                entry = entry,
-                                style = selectedStyle,
-                                size = 42.dp,
-                            )
+                                },
+                            ) {
+                                MiuixLibraryIconPreview(entry, selectedStyle, size = 42.dp)
+                            }
+                        }
+                        else -> items(
+                            lucideMatches.orEmpty(), key = { "lucide_${it.id}" }, contentType = { "lucide" },
+                        ) { entry ->
+                            IconLibraryGridCell(
+                                label = entry.label,
+                                enabled = show && !saving,
+                                onClick = {
+                                    if (save == null) {
+                                        val style = selectedStyle
+                                        save = { IconLibraryRenderer.saveLucideIcon(context, entry, style, key) }
+                                    }
+                                },
+                            ) {
+                                LucideLibraryIconPreview(entry, selectedStyle, size = 42.dp)
+                            }
                         }
                     }
                 }
@@ -428,23 +313,46 @@ fun IconPickerSheet(
     }
 }
 
+private suspend fun <T> loadIconCatalog(load: suspend () -> List<T>): List<T> = try {
+    load()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    emptyList()
+}
+
+@Composable
+private fun <T> filteredIcons(entries: List<T>?, query: String, show: Boolean, searchBlob: (T) -> String): List<T>? {
+    if (entries.isNullOrEmpty() || query.isBlank()) return entries
+    var result by remember(entries) { mutableStateOf<List<T>?>(null) }
+    LaunchedEffect(entries, query, show) {
+        if (!show) return@LaunchedEffect
+        delay(80)
+        result = withContext(Dispatchers.Default) {
+            val tokens = query.split(' ').filter { it.isNotBlank() }
+            entries.filter { entry -> tokens.all { it in searchBlob(entry) } }
+        }
+    }
+    return result
+}
+
 @Composable
 private fun IconLibraryGridCell(
     label: String,
+    enabled: Boolean,
     onClick: () -> Unit,
     preview: @Composable () -> Unit,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier
             .fillMaxWidth()
             .clip(IconCellShape)
-            .background(MiuixTheme.colorScheme.surfaceContainer, IconCellShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 7.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
     ) {
-        preview()
-        Spacer(Modifier.height(4.dp))
+        Box(Modifier.clearAndSetSemantics {}) { preview() }
         Text(
             text = label,
             style = MiuixTheme.textStyles.footnote2,

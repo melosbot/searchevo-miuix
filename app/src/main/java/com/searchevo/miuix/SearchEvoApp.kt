@@ -18,6 +18,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 import kotlin.system.exitProcess
 
@@ -29,6 +31,11 @@ class SearchEvoApp : Application() {
         private set
     lateinit var searchRepository: SearchRepository
         private set
+    // The quick-search activity is recreated on every open. Keep its ranked index
+    // in the same process scope as the catalog and the package-change receiver.
+    internal val appSearchIndex by lazy {
+        searchRepository.appIndex.shareIn(appScope, SharingStarted.Lazily, replay = 1)
+    }
     private val jiebaDelegate = lazy { JiebaSegmenter(this) }
     val jiebaSegmenter: JiebaSegmenter
         get() = jiebaDelegate.value
@@ -86,8 +93,8 @@ class SearchEvoApp : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (!isPrimaryProcess) return
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            searchRepository.trimUiCaches()
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            searchRepository.trimUiCaches(keepRecentIcons = level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
             if (jiebaDelegate.isInitialized()) {
                 jiebaDelegate.value.trimMemory()
             }

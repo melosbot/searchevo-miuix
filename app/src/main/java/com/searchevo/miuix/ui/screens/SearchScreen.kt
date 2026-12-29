@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -33,6 +35,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -54,8 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.searchevo.miuix.R
 import com.searchevo.miuix.data.AppShortcutItem
-import com.searchevo.miuix.data.ContactItem
 import com.searchevo.miuix.data.CopyDirectMatch
 import com.searchevo.miuix.data.EngineTags
 import com.searchevo.miuix.data.InstalledApp
@@ -72,10 +77,10 @@ import com.searchevo.miuix.data.UserSettings
 import com.searchevo.miuix.data.orderedEnabledSearchSections
 import com.searchevo.miuix.data.sortedEngines
 import com.searchevo.miuix.ui.SearchUiState
-import com.searchevo.miuix.ui.isDirectSearchUrl
 import com.searchevo.miuix.ui.components.AppIconView
 import com.searchevo.miuix.ui.components.ShortcutIconView
 import com.searchevo.miuix.ui.components.BrowserEntryResultRow
+import com.searchevo.miuix.ui.components.ClipboardHintActions
 import com.searchevo.miuix.ui.components.ContactResultRow
 import com.searchevo.miuix.ui.components.EngineItemChip
 import com.searchevo.miuix.ui.components.EngineTagHintsRow
@@ -99,6 +104,7 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.glass.GlassMotion
 import top.yukonga.miuix.kmp.glass.GlassScrollableTabRow
+import top.yukonga.miuix.kmp.glass.GlassTabRowDefaults
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Calculator
 import top.yukonga.miuix.kmp.icon.symbol.ChevronForward
@@ -117,12 +123,12 @@ import top.yukonga.miuix.kmp.icon.symbol.OpenWithOtherApp
 import top.yukonga.miuix.kmp.icon.symbol.Paste
 import top.yukonga.miuix.kmp.icon.symbol.Pin
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
-import top.yukonga.miuix.kmp.icon.symbol.Scan
 import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.icon.symbol.Tune
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleClip
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollHorizontal
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import java.text.SimpleDateFormat
@@ -140,6 +146,7 @@ fun SearchScreen(
     topPadding: Dp,
     bottomPadding: Dp,
     scrollBehavior: ScrollBehavior,
+    listState: LazyListState,
     onQueryChange: (String) -> Unit,
     onShowNotice: (String) -> Unit = {},
     onLaunchApp: (InstalledApp) -> Unit,
@@ -152,7 +159,6 @@ fun SearchScreen(
     onDialPhone: (String) -> Unit,
     onOpenContactCard: (Long) -> Unit,
     onCopyText: (String, String) -> Unit,
-    onOpenQrScan: () -> Unit,
     onOpenJieba: (String) -> Unit,
     onSyncBrowser: () -> Unit,
     onClearHistory: () -> Unit,
@@ -171,7 +177,16 @@ fun SearchScreen(
     val tagHints = remember(state.query, sortedEngines) {
         EngineTags.suggest(state.query, sortedEngines)
     }
-    var expandAllHomeApps by remember { mutableStateOf(false) }
+    var expandAllHomeApps by rememberSaveable { mutableStateOf(false) }
+    var previousQuery by rememberSaveable { mutableStateOf(state.query) }
+    LaunchedEffect(state.query) {
+        if (previousQuery != state.query) {
+            previousQuery = state.query
+            if (listState.canScrollBackward) listState.scrollToItem(0)
+            scrollBehavior.state.heightOffset = 0f
+            scrollBehavior.state.contentOffset = 0f
+        }
+    }
     var liveSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
 
     LaunchedEffect(state.query, taggedPair, state.isUrlQuery, settings.suggestionSource) {
@@ -239,12 +254,14 @@ fun SearchScreen(
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
-                .fillMaxSize()
                 .widthIn(max = 780.dp)
+                .fillMaxSize()
                 .scrollEndHaptic()
                 .overScrollVertical(onOffsetChanged = { scrollBehavior.state.overscrollOffset = it })
                 .nestedScroll(scrollBehavior.nestedScrollConnection),
+            overscrollEffect = null,
             contentPadding = PaddingValues(
                 top = topPadding + 4.dp,
                 bottom = bottomPadding + 16.dp,
@@ -292,8 +309,6 @@ fun SearchScreen(
                                     if (queryField.text.isNotEmpty()) {
                                         IconButton(
                                             onClick = { onQueryChange("") },
-                                            minWidth = 34.dp,
-                                            minHeight = 34.dp,
                                         ) {
                                             EvoSymbolIcon(
                                                 symbol = MiuixIcons.Symbol.Clear,
@@ -304,25 +319,11 @@ fun SearchScreen(
                                         }
                                     }
                                     IconButton(
-                                        onClick = { onOpenJieba(state.query) },
-                                        minWidth = 34.dp,
-                                        minHeight = 34.dp,
+                                        onClick = { onOpenJieba(queryField.text.toString()) },
                                     ) {
                                         EvoSymbolIcon(
                                             symbol = MiuixIcons.Symbol.Cut,
                                             contentDescription = "分词",
-                                            tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                            size = EvoIcons.SizeRow,
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = onOpenQrScan,
-                                        minWidth = 34.dp,
-                                        minHeight = 34.dp,
-                                    ) {
-                                        EvoSymbolIcon(
-                                            symbol = MiuixIcons.Symbol.Scan,
-                                            contentDescription = "扫码",
                                             tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                                             size = EvoIcons.SizeRow,
                                         )
@@ -333,13 +334,17 @@ fun SearchScreen(
                         )
 
                         // Quick Search Engine Bar
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (enabledEngines.isNotEmpty()) LazyRow(
+                            modifier = Modifier.overScrollHorizontal(),
+                            overscrollEffect = null,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             items(enabledEngines, key = { it.id }) { engine ->
                                 EngineItemChip(
                                     engine = engine,
                                     displayMode = settings.engineDisplayMode,
                                     containerColor = MiuixTheme.colorScheme.secondaryContainer,
-                                    contentColor = MiuixTheme.colorScheme.onSecondaryContainer,
+                                    contentColor = MiuixTheme.colorScheme.onSurface,
                                     onClick = {
                                         val input = queryField.text.toString()
                                         val q = EngineTags.resolve(input, settings.engines)?.second ?: input.trim()
@@ -365,17 +370,20 @@ fun SearchScreen(
 
             if (filterTabs.size > 1) {
                 item(key = "search_filter_tabs", contentType = "tabs") {
-                    GlassScrollableTabRow(
-                        tabs = filterTabs.map { it.title },
-                        selectedIndex = filterTabs.indexOf(activeFilter).coerceAtLeast(0),
-                        onSelect = { idx -> filterTabs.getOrNull(idx)?.let(onSelectFilter) },
-                        backdrop = null,
-                        surfaceAlpha = 0f,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp)
-                            .padding(bottom = 12.dp),
-                    )
+                    CompositionLocalProvider(LocalOverscrollFactory provides null) {
+                        GlassScrollableTabRow(
+                            tabs = filterTabs.map { it.title },
+                            selectedIndex = filterTabs.indexOf(activeFilter).coerceAtLeast(0),
+                            onSelect = { idx -> filterTabs.getOrNull(idx)?.let(onSelectFilter) },
+                            backdrop = null,
+                            surfaceAlpha = 0f,
+                            // Inline filters are flat. The scroll clip would cut off the floating shadow.
+                            shadow = null,
+                            colors = GlassTabRowDefaults.primaryColors().copy(restingStrokeAlpha = 0f),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                                .padding(bottom = 12.dp).overScrollHorizontal(),
+                        )
+                    }
                 }
             }
 
@@ -424,7 +432,7 @@ fun SearchScreen(
                                             if (defaultEngine != null) onSearchEngine(defaultEngine, sug)
                                             else onQueryChange(sug)
                                         }
-                                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                                        .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     EvoSymbolIcon(
@@ -441,13 +449,7 @@ fun SearchScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .clickable { onQueryChange(sug) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
+                                    IconButton(onClick = { onQueryChange(sug) }) {
                                         EvoInsertArrowIcon(
                                             tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
                                             size = EvoIcons.SizeInline,
@@ -461,11 +463,9 @@ fun SearchScreen(
             }
 
             // === SMART CLIPBOARD BAR ===
-            if (settings.enableClipboardHint && state.query.isBlank() && state.clipboardText.isNotBlank()) {
+            val clip = state.clipboard
+            if (settings.enableClipboardHint && state.query.isBlank() && clip != null) {
                 item(key = "clipboard_bar") {
-                    val clip = state.clipboardText
-                    val directMatch = state.clipboardDirectMatch?.takeIf { it.sourceText == clip }
-                    val isClipUrl = clip.isDirectSearchUrl(allowBareDomain = false)
                     Card(
                         modifier = cardModifier.animateItem(
                             fadeInSpec = GlassMotion.fadeIn(),
@@ -476,63 +476,21 @@ fun SearchScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onQueryChange(clip) }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .clickable { onQueryChange(clip.text) }
+                                .padding(start = 16.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             SymbolBadge(symbol = MiuixIcons.Symbol.Paste, size = 34.dp, iconSize = 18.dp)
                             Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = clip,
-                                    style = MiuixTheme.textStyles.body2,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                            Text(
+                                text = clip.text,
+                                modifier = Modifier.weight(1f),
+                                style = MiuixTheme.textStyles.body2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Spacer(Modifier.width(8.dp))
-                            if (directMatch != null) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(MiuixTheme.colorScheme.primaryContainer, CircleShape)
-                                        .clickable { onLaunchCopyDirect(directMatch) }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    EvoSymbolIcon(
-                                        symbol = MiuixIcons.Symbol.OpenWithOtherApp,
-                                        contentDescription = null,
-                                        tint = MiuixTheme.colorScheme.onPrimaryContainer,
-                                        size = EvoIcons.SizeInline,
-                                    )
-                                    Text(
-                                        text = directMatch.appName,
-                                        style = MiuixTheme.textStyles.footnote1,
-                                        color = MiuixTheme.colorScheme.onPrimaryContainer,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                    )
-                                }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            if (isClipUrl) onOpenUrl(clip) else onOpenJieba(clip)
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    EvoSymbolIcon(
-                                        symbol = if (isClipUrl) MiuixIcons.Symbol.OpenWithOtherApp else MiuixIcons.Symbol.Cut,
-                                        contentDescription = if (isClipUrl) "打开链接" else "分词",
-                                        tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
-                                        size = EvoIcons.SizeRow,
-                                    )
-                                }
-                            }
+                            ClipboardHintActions(clip, onOpenUrl, onLaunchCopyDirect, onOpenJieba)
                         }
                     }
                 }
@@ -563,13 +521,7 @@ fun SearchScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.weight(1f),
                             )
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onCopyText("计算结果", state.calcResult) },
-                                contentAlignment = Alignment.Center,
-                            ) {
+                            IconButton(onClick = { onCopyText("计算结果", state.calcResult) }) {
                                 EvoSymbolIcon(
                                     symbol = MiuixIcons.Symbol.Copy,
                                     contentDescription = "复制计算结果",
@@ -630,14 +582,7 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         SmallTitle(text = "最近搜索")
-                        Box(
-                            modifier = Modifier
-                                .padding(end = 16.dp)
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .clickable(onClick = onClearHistory),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                        IconButton(onClick = onClearHistory, modifier = Modifier.padding(end = 12.dp)) {
                             EvoSymbolIcon(
                                 symbol = MiuixIcons.Symbol.Delete,
                                 contentDescription = "清空历史",
@@ -649,9 +594,8 @@ fun SearchScreen(
                 }
                 item(key = "history") {
                     LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).overScrollHorizontal(),
+                        overscrollEffect = null,
                         contentPadding = PaddingValues(horizontal = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -699,16 +643,10 @@ fun SearchScreen(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    modifier = Modifier.padding(end = 16.dp),
+                                    modifier = Modifier.padding(end = 12.dp),
                                 ) {
                                     if (isHomeGrid && state.apps.size > settings.homeAppCount) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .clickable { expandAllHomeApps = !expandAllHomeApps },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
+                                        IconButton(onClick = { expandAllHomeApps = !expandAllHomeApps }) {
                                             EvoSymbolIcon(
                                                 symbol = if (expandAllHomeApps) MiuixIcons.Symbol.CollapseList else MiuixIcons.Symbol.ExpandList,
                                                 contentDescription = if (expandAllHomeApps) "收起" else "展开",
@@ -717,13 +655,7 @@ fun SearchScreen(
                                             )
                                         }
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .clickable(onClick = onOpenAppManager),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
+                                    IconButton(onClick = onOpenAppManager) {
                                         EvoSymbolIcon(
                                             symbol = MiuixIcons.Symbol.Tune,
                                             contentDescription = "管理应用",
@@ -771,6 +703,7 @@ fun SearchScreen(
                                                             .clip(RoundedCornerShape(14.dp))
                                                             .combinedClickable(
                                                                 onClick = { onLaunchApp(app) },
+                                                                onLongClickLabel = stringResource(R.string.app_actions),
                                                                 onLongClick = { onLongPressApp(app) },
                                                             )
                                                             .padding(vertical = 4.dp, horizontal = 2.dp),
@@ -851,6 +784,7 @@ fun SearchScreen(
                                             .fillMaxWidth()
                                             .combinedClickable(
                                                 onClick = { onLaunchApp(app) },
+                                                onLongClickLabel = stringResource(R.string.app_actions),
                                                 onLongClick = { onLongPressApp(app) },
                                             )
                                             .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1041,13 +975,10 @@ fun SearchScreen(
                                         text = if (state.query.isBlank()) "Chrome / Edge 书签与历史 (${state.totalBrowserCount})"
                                         else "匹配网页记录 (${state.browserEntries.size})"
                                     )
-                                    Box(
-                                        modifier = Modifier
-                                            .padding(end = 16.dp)
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .clickable(enabled = !state.isSyncingBrowser, onClick = onSyncBrowser),
-                                        contentAlignment = Alignment.Center,
+                                    IconButton(
+                                        onClick = onSyncBrowser,
+                                        enabled = !state.isSyncingBrowser,
+                                        modifier = Modifier.padding(end = 12.dp),
                                     ) {
                                         EvoSymbolIcon(
                                             symbol = MiuixIcons.Symbol.Refresh,
@@ -1141,14 +1072,7 @@ fun SearchScreen(
                                 ) {
                                     SmallTitle(text = "完整通讯录 (${state.contacts.size})")
                                     if (hasContactsPerm) {
-                                        Box(
-                                            modifier = Modifier
-                                                .padding(end = 16.dp)
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .clickable(onClick = onRefreshContacts),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
+                                        IconButton(onClick = onRefreshContacts, modifier = Modifier.padding(end = 12.dp)) {
                                             EvoSymbolIcon(
                                                 symbol = MiuixIcons.Symbol.Refresh,
                                                 contentDescription = "刷新联系人",
@@ -1470,37 +1394,16 @@ private fun SmsRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (!item.otpCode.isNullOrBlank()) {
-                Row(
-                    modifier = Modifier
-                        .squircleClip(10.dp)
-                        .squircleBackground(MiuixTheme.colorScheme.secondaryContainer, 10.dp)
-                        .clickable { onCopyOtp(item.otpCode) }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    EvoSymbolIcon(
-                        symbol = MiuixIcons.Symbol.Copy,
-                        contentDescription = "复制验证码",
-                        tint = MiuixTheme.colorScheme.onSecondaryContainer,
-                        size = EvoIcons.SizeInline,
-                    )
-                    Text(
-                        text = item.otpCode,
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.onSecondaryContainer,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                TextButton(
+                    text = "复制 ${item.otpCode}",
+                    onClick = { onCopyOtp(item.otpCode) },
+                    minHeight = 40.dp,
+                    textStyle = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.SemiBold),
+                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                )
             }
             Spacer(Modifier.weight(1f))
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onJieba),
-                contentAlignment = Alignment.Center,
-            ) {
+            IconButton(onClick = onJieba) {
                 EvoSymbolIcon(
                     symbol = MiuixIcons.Symbol.Cut,
                     contentDescription = "分词",
@@ -1508,13 +1411,7 @@ private fun SmsRow(
                     size = EvoIcons.SizeRow,
                 )
             }
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onCopyBody),
-                contentAlignment = Alignment.Center,
-            ) {
+            IconButton(onClick = onCopyBody) {
                 EvoSymbolIcon(
                     symbol = MiuixIcons.Symbol.Copy,
                     contentDescription = "复制",

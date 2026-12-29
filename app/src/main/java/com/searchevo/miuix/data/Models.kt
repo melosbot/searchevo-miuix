@@ -106,7 +106,7 @@ data class WheelSlotItem(
     val children: List<WheelSlotItem> = emptyList(),
 ) {
     companion object {
-        const val MAX_WHEEL_SLOTS = 8
+        const val MAX_WHEEL_SLOTS = 12
         const val MAX_WHEEL_CHILDREN = 8
         const val MIN_CHILDREN_FOR_SUBMENU = 2
     }
@@ -155,46 +155,14 @@ enum class ThemeModeOption {
     MONET_SYSTEM,
 }
 
-@Serializable
-enum class OverlayBackgroundBlurMode(val label: String) {
-    FULL_SCREEN("全屏模糊"),
-    PROGRESSIVE("渐进模糊"),
-    NONE("不模糊"),
-}
-
-@Serializable
-enum class OverlayBlurPreset(val label: String) {
-    LIQUID_GLASS("液态玻璃"),
-    COLORED_THICK("炫彩厚玻璃"),
-    REGULAR("标准磨砂"),
-    THIN("通透轻玻璃"),
-    CRYSTAL("纯净晶透"),
-}
-
-@Serializable
-enum class OverlayStrokeStyle(val label: String) {
-    SMALL("细描边"),
-    MIDDLE("中描边"),
-    BIG("粗描边"),
-    NONE("无描边"),
-}
-
 data class FloatingGlassStyle(
     val themeMode: ThemeModeOption = ThemeModeOption.SYSTEM,
     val enableGlassBlur: Boolean = true,
-    val blurPreset: OverlayBlurPreset = OverlayBlurPreset.LIQUID_GLASS,
-    val strokeStyle: OverlayStrokeStyle = OverlayStrokeStyle.SMALL,
-    val bgBlurMode: OverlayBackgroundBlurMode = OverlayBackgroundBlurMode.PROGRESSIVE,
-    val blurRadiusDp: Int = 40,
 )
 
 fun UserSettings.toFloatingGlassStyle(): FloatingGlassStyle = FloatingGlassStyle(
     themeMode = themeMode,
     enableGlassBlur = enableGlassBlur,
-    blurPreset = overlayBlurPreset,
-    strokeStyle = overlayStrokeStyle,
-    bgBlurMode = overlayBgBlurMode,
-    blurRadiusDp = overlayBlurRadiusDp,
 )
 
 @Serializable
@@ -312,8 +280,6 @@ data class EdgeConfig(
     val wheelOrbSizeDp: Int = 54,
     /** Drag distance for the side wheel. Corner feedback starts with the first movement. */
     val wheelTriggerSlopDp: Int = 8,
-    /** Enable soft compositor blur behind the pie wheel */
-    val wheelBackgroundBlur: Boolean = true,
     /** Pure floating icons without circular glass backing (like GestureEVO transparentIconBackground) */
     val wheelTransparentOrbs: Boolean = false,
     /** Hide center deadzone orb so thumb isn't visually obstructed (release inside deadzone still opens Quick Search) */
@@ -360,11 +326,6 @@ data class EdgeConfig(
 data class UserSettings(
     val themeMode: ThemeModeOption = ThemeModeOption.SYSTEM,
     val enableGlassBlur: Boolean = true,
-    val overlayFullScreenBlur: Boolean = true,
-    val overlayBgBlurMode: OverlayBackgroundBlurMode = OverlayBackgroundBlurMode.PROGRESSIVE,
-    val overlayBlurRadiusDp: Int = 40,
-    val overlayBlurPreset: OverlayBlurPreset = OverlayBlurPreset.LIQUID_GLASS,
-    val overlayStrokeStyle: OverlayStrokeStyle = OverlayStrokeStyle.SMALL,
     val engines: List<SearchEngine> = DefaultPresets.defaultEngines,
     val shortcuts: List<AppShortcutItem> = emptyList(),
     val deletedShortcutIds: Set<String> = emptySet(),

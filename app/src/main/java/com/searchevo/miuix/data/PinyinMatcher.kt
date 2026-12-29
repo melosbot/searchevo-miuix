@@ -1,8 +1,5 @@
 package com.searchevo.miuix.data
 
-import android.icu.text.Transliterator
-import android.os.Build
-
 object PinyinMatcher {
 
     data class PinyinIndex(
@@ -10,13 +7,25 @@ object PinyinMatcher {
         val initials: String,
     )
 
-    private val hanToLatin: Transliterator? by lazy {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching {
-                Transliterator.getInstance("Han-Latin; NFD; [:Nonspacing Mark:] Remove; NFC")
-            }.getOrNull()
-        } else {
-            null
+    private data class Phrase(val word: String, val index: PinyinIndex)
+
+    // Created once, on first Han text. The generator groups characters by syllable and
+    // orders exceptions longest first, so a word can override a single character reading.
+    private object Dictionary {
+        val syllables = arrayOfNulls<String>(0xa000 - 0x3400)
+        val phrases = HashMap<Char, MutableList<Phrase>>()
+
+        init {
+            val stream = checkNotNull(PinyinMatcher::class.java.getResourceAsStream("/searchevo/pinyin.txt"))
+            stream.bufferedReader().forEachLine { line ->
+                val parts = line.split(' ')
+                if (parts.size == 2) {
+                    for (c in parts[1]) syllables[c.code - 0x3400] = parts[0]
+                } else {
+                    phrases.getOrPut(line.first()) { ArrayList() }
+                        .add(Phrase(parts[0], PinyinIndex(parts[1], parts[2])))
+                }
+            }
         }
     }
 
@@ -24,14 +33,18 @@ object PinyinMatcher {
         if (text.isBlank()) return PinyinIndex("", "")
         val full = StringBuilder()
         val initials = StringBuilder()
-        val transliterator = hanToLatin
-
-        for (ch in text) {
-            if (isHanChar(ch) && transliterator != null) {
-                val py = transliterator.transliterate(ch.toString())
-                    .lowercase()
-                    .filter { it in 'a'..'z' }
-                if (py.isNotEmpty()) {
+        var offset = 0
+        while (offset < text.length) {
+            val ch = text[offset]
+            if (isHanChar(ch)) {
+                val phrase = Dictionary.phrases[ch]?.firstOrNull { text.startsWith(it.word, offset) }
+                if (phrase != null) {
+                    full.append(phrase.index.fullPinyin)
+                    initials.append(phrase.index.initials)
+                    offset += phrase.word.length
+                    continue
+                }
+                Dictionary.syllables[ch.code - 0x3400]?.let { py ->
                     full.append(py)
                     initials.append(py[0])
                 }
@@ -40,6 +53,7 @@ object PinyinMatcher {
                 full.append(lower)
                 initials.append(lower)
             }
+            offset++
         }
         return PinyinIndex(full.toString(), initials.toString())
     }
@@ -54,10 +68,17 @@ object PinyinMatcher {
         initials: String,
         extra: String = "",
     ): Int {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) return 1
+        return scoreNormalized(query.trim().lowercase(), label.lowercase(), fullPinyin, initials, extra.lowercase())
+    }
 
-        val lowerLabel = label.lowercase()
+    internal fun scoreNormalized(
+        q: String,
+        lowerLabel: String,
+        fullPinyin: String,
+        initials: String,
+        lowerExtra: String,
+    ): Int {
+        if (q.isEmpty()) return 1
         if (lowerLabel == q) return 1000
         if (lowerLabel.startsWith(q)) return 850
         if (lowerLabel.contains(q)) return 700
@@ -68,7 +89,7 @@ object PinyinMatcher {
         if (fullPinyin.contains(q)) return 480
 
         if (isSubsequence(q, initials)) return 360
-        if (extra.isNotEmpty() && extra.lowercase().contains(q)) return 260
+        if (lowerExtra.contains(q)) return 260
 
         return 0
     }

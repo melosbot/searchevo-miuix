@@ -375,7 +375,7 @@ object BackupManager {
         val cornerArr = root.optJSONArray("corner") ?: JSONArray()
         val importedWheel = ArrayList<WheelSlotItem>()
         for (i in 0 until cornerArr.length()) {
-            if (importedWheel.size >= 8) break
+            if (importedWheel.size >= WheelSlotItem.MAX_WHEEL_SLOTS) break
             val o = cornerArr.optJSONObject(i) ?: continue
             val type = o.optString("type").trim()
             val feature = o.optString("feature").trim()

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="window_select_all">全选</string>
+    <string name="window_clear_selection">清空</string>
+    <string name="window_collapse">收起</string>
+    <string name="window_copy">复制</string>
+    <string name="window_segment">分词</string>
+    <string name="window_search">搜索</string>
+    <string name="window_translate">翻译</string>
+    <string name="window_share">分享</string>
+    <string name="window_ocr_title">屏幕文字识别</string>
+    <string name="window_ocr_pick">选取图片</string>
+    <string name="window_ocr_accessibility">无障碍设置</string>
+    <string name="window_content_disabled">屏幕取词未开启</string>
+    <string name="window_ocr_all">默认操作全部 %1$d 段</string>
+    <string name="window_ocr_selected">已选 %1$d 段：%2$s</string>
+    <string name="window_tokens_selected">已选 %1$d 词：%2$s</string>
+    <string name="window_tokens_all">默认操作全文</string>
+    <string name="window_smart_segment">智能分词</string>
+    <string name="window_split_characters">单字拆分</string>
+    <string name="window_auto_language">自动（中英互译）</string>
+    <string name="window_freeze_title">冻结「%1$s」？</string>
+    <string name="window_freeze_summary">将停止此应用（%1$s），之后可从应用列表解冻。</string>
+    <string name="window_freeze">冻结</string>
+    <string name="window_qr_focus">轻触画面对焦</string>
+    <string name="window_qr_camera">允许使用相机扫码</string>
+    <string name="window_qr_show_password">显示密码</string>
+    <string name="window_qr_hide_password">隐藏密码</string>
+    <string name="window_qr_no_engine">请先启用一个搜索引擎</string>
+    <string name="window_qr_camera_hint">二维码和条形码都在本机识别。也可以点右上角的相册按钮，从图片中识别。</string>
+    <string name="window_qr_auto_on">支付码自动打开：开</string>
+    <string name="window_qr_auto_off">支付码自动打开：关</string>
+</resources>

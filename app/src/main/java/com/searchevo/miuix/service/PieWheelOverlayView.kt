@@ -12,7 +12,6 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderEffect
@@ -28,12 +27,11 @@ import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import androidx.annotation.RequiresApi
+import androidx.compose.ui.graphics.toArgb
 import com.searchevo.miuix.SearchEvoApp
 import com.searchevo.miuix.data.FloatingGlassStyle
 import com.searchevo.miuix.data.IconStorage
 import com.searchevo.miuix.data.ItemDisplayMode
-import com.searchevo.miuix.data.OverlayBlurPreset
-import com.searchevo.miuix.data.OverlayStrokeStyle
 import com.searchevo.miuix.data.ThemeModeOption
 import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.WheelSlotType
@@ -46,20 +44,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
-import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
-import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
+import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
+import top.yukonga.miuix.kmp.material.GlassMaterials
 
 /**
- * Tab-matched HyperOS 3 Liquid Glass Radial Pie Wheel:
- * - Generous Quick Search center safe zone (`centerZoneDp`, default 78dp, adjustable 48..116dp)
- *   with a delicate boundary ring cue so swiping in for Quick Search NEVER accidentally clips an orb.
- * - Concentric 2-ring auto-layout starting comfortably outside the center safe zone (`156dp` default).
- * - Bright luminous `GlassNavigationBar`-matched Light/Dark crystal orbs (zero muddy black scrim or
- *   dark inner shadow bleed!) + optional pure floating icons (`transparentOrbs`).
+ * Side and corner gesture wheels share the same drawing and submenu logic. Targets are computed
+ * once per configuration; drawing and hit testing use the same positions and fitted diameters.
  */
 class PieWheelOverlayView(
     context: Context,
@@ -74,7 +69,7 @@ class PieWheelOverlayView(
     private val displayMode: ItemDisplayMode = ItemDisplayMode.ICON_AND_TEXT,
     private val transparentOrbs: Boolean = false,
     private val hideCenterHub: Boolean = true,
-    private val glassStyle: FloatingGlassStyle = FloatingGlassStyle(),
+    glassStyle: FloatingGlassStyle = FloatingGlassStyle(),
     private val screenBounds: Rect? = null,
 ) : View(context) {
 
@@ -85,6 +80,16 @@ class PieWheelOverlayView(
         ThemeModeOption.DARK -> true
         ThemeModeOption.SYSTEM, ThemeModeOption.MONET_SYSTEM -> systemNight
     }
+    // The wheel is a WindowManager View, not a Compose surface. Use the floating bar's
+    // material radius for system blur and its edge colours for the Canvas outline.
+    private val glassEnabled = glassStyle.enableGlassBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    internal val windowBlurRadiusPx = if (glassEnabled) {
+        (GlassMaterials.puredThinGlass(isDark).blurRadius.value * density).roundToInt()
+    } else 0
+    private val edgeStroke = GlassEdgeStrokes.forTheme(isDark)
+    private val rimColors = intArrayOf(
+        edgeStroke.primary.color.toArgb(), edgeStroke.color.toArgb(), edgeStroke.secondary.color.toArgb(),
+    )
     private val accentColor: Int = if (
         glassStyle.themeMode == ThemeModeOption.MONET_SYSTEM &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -97,14 +102,6 @@ class PieWheelOverlayView(
     private val accentRed = Color.red(accentColor)
     private val accentGreen = Color.green(accentColor)
     private val accentBlue = Color.blue(accentColor)
-
-    private val orbDiameter = orbSizeDp.coerceIn(42, 68) * density
-    private val orbRadius = orbDiameter / 2f
-    private val orbSelectedRadius = orbRadius * 1.18f
-    private val centerOrbRadius = 28f * density
-    // Generous center safe zone dedicated to Quick Search release (default 78dp)
-    private val innerZoneRadius = centerZoneDp.coerceIn(48, 116) * density
-    private val iconBaseSize = orbDiameter * (if (transparentOrbs) 0.78f else 0.56f)
 
     enum class PiePointerZone {
         CENTER_QUICK_SEARCH,
@@ -126,20 +123,29 @@ class PieWheelOverlayView(
         val index: Int,
     )
 
-    private val sweepTotalDeg = 156f
+    private val innerZoneRadius = centerZoneDp.coerceIn(48, 116) * density
     private val desiredRadius = outerRadiusDp.coerceIn(110, 240) * density
-    private val primaryOrbitRadius = max(desiredRadius, innerZoneRadius + orbRadius + 22f * density)
-    private val secondaryOrbitRadius: Float?
-    private val outerActiveRadius: Float
+    private val requestedDiameter = orbSizeDp.coerceIn(42, 68) * density
     private val resolvedScreenBounds: Rect = cornerBounds
         ?: screenBounds
         ?: Rect(0, 0, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
     private val cornerLayout = cornerBounds?.let {
-        CornerWheelLayout(it.width(), it.height(), slots.size, density, desiredRadius, orbDiameter)
+        CornerWheelLayout(it.width(), it.height(), slots.size, density, desiredRadius, requestedDiameter)
     }
     private val isCorner = cornerLayout != null
+    private val sideLayout = if (isCorner) null else SideWheelLayout(
+        resolvedScreenBounds.width(), resolvedScreenBounds.height(), anchorX, anchorY, isLeft,
+        slots.size, density, desiredRadius, innerZoneRadius, requestedDiameter,
+    )
     private var cornerIsLeft: Boolean = isLeft
-    private var orbLayouts: List<OrbLayout>
+    private var orbLayouts = cornerLayout?.left ?: checkNotNull(sideLayout).orbs
+    private val orbDiameter = orbLayouts.fittedDiameter(requestedDiameter)
+    private val orbRadius = orbDiameter / 2f
+    private val orbSelectedRadius = orbRadius * 1.18f
+    private val centerOrbRadius = 28f * density
+    private val iconBaseSize = orbDiameter * (if (transparentOrbs) 0.78f else 0.56f)
+    private val outerActiveRadius = (sideLayout?.secondaryRadius ?: sideLayout?.primaryRadius ?: desiredRadius) +
+        orbSelectedRadius + 28f * density
     private var hubX = anchorX
     private var hubY = anchorY
 
@@ -235,13 +241,10 @@ class PieWheelOverlayView(
         }
     }
 
-    // Whisper-light atmospheric veil (matches Quick Search / MIUIX clarity — never muddy!)
-    private val scrimAlphaMax = when {
-        !glassStyle.enableGlassBlur -> if (isDark) 34 else 18
-        glassStyle.blurPreset == OverlayBlurPreset.CRYSTAL -> if (isDark) 14 else 6
-        glassStyle.blurPreset == OverlayBlurPreset.THIN -> if (isDark) 18 else 8
-        glassStyle.blurPreset == OverlayBlurPreset.COLORED_THICK -> if (isDark) 32 else 16
-        else -> if (isDark) 24 else 12
+    private val scrimAlphaMax = if (glassEnabled) {
+        if (isDark) 24 else 12
+    } else {
+        if (isDark) 34 else 18
     }
     private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = if (isDark) Color.argb(scrimAlphaMax, 0, 0, 0) else Color.argb(scrimAlphaMax, 16, 24, 40)
@@ -265,18 +268,9 @@ class PieWheelOverlayView(
         style = Paint.Style.FILL
     }
 
-    private val glassSheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-
     private val rimStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = when (glassStyle.strokeStyle) {
-            OverlayStrokeStyle.SMALL -> 1.0f * density
-            OverlayStrokeStyle.MIDDLE -> 1.45f * density
-            OverlayStrokeStyle.BIG -> 2.05f * density
-            OverlayStrokeStyle.NONE -> 0f
-        }
+        strokeWidth = edgeStroke.width.value * density
     }
 
     // Delicate ring marking the Quick Search center safe-zone boundary
@@ -382,40 +376,10 @@ class PieWheelOverlayView(
     private var cachedBannerLayout: StaticLayout? = null
 
     init {
-        if (cornerLayout != null) {
-            orbLayouts = cornerLayout.left
-            secondaryOrbitRadius = null
+        if (isCorner) {
             visibility = GONE
             alpha = 0f
-        } else {
-            val startAngle = if (isLeft) -78f else 102f
-            val r1 = primaryOrbitRadius
-            val ratio = ((orbDiameter + 12f * density) / (2f * r1)).coerceIn(0.05f, 0.95f)
-            val angle = Math.toDegrees(2.0 * asin(ratio.toDouble())).toFloat().coerceAtLeast(15f)
-            val innerCount = (sweepTotalDeg / angle).toInt().coerceAtLeast(4).coerceAtMost(slots.size)
-            val outerCount = slots.size - innerCount
-            secondaryOrbitRadius = if (outerCount > 0) {
-                val maxRadius = (resolvedScreenBounds.width() - 28f * density - orbRadius)
-                    .coerceAtLeast(r1 + orbDiameter + 24f * density)
-                (r1 + orbDiameter + 36f * density).coerceAtMost(maxRadius)
-            } else null
-            orbLayouts = List(slots.size) { index ->
-                val outer = index >= innerCount
-                val fraction = if (outer) (index - innerCount + 0.5f) / outerCount else (index + 0.5f) / innerCount
-                val deg = startAngle + sweepTotalDeg * fraction
-                val rad = Math.toRadians(deg.toDouble())
-                val radius = if (outer) checkNotNull(secondaryOrbitRadius) else r1
-                OrbLayout(
-                    index = index,
-                    ring = if (outer) 1 else 0,
-                    cx = anchorX + (cos(rad) * radius).toFloat(),
-                    cy = anchorY + (sin(rad) * radius).toFloat(),
-                    angleDeg = deg,
-                    radius = radius,
-                )
-            }
         }
-        outerActiveRadius = (secondaryOrbitRadius ?: primaryOrbitRadius) + orbSelectedRadius + 28f * density
 
         popAnimator = if (isCorner) null else ValueAnimator.ofFloat(0.32f, 1f).apply {
             duration = 175L
@@ -587,9 +551,9 @@ class PieWheelOverlayView(
             anchorY = anchorY,
             innerZoneRadius = innerZoneRadius,
             outerActiveRadius = outerActiveRadius,
-            primaryOrbitRadius = primaryOrbitRadius,
-            secondaryOrbitRadius = secondaryOrbitRadius,
-            sweepTotalDeg = sweepTotalDeg,
+            primaryOrbitRadius = checkNotNull(sideLayout).primaryRadius,
+            secondaryOrbitRadius = sideLayout.secondaryRadius,
+            sweepTotalDeg = SideWheelLayout.SWEEP_DEG,
             orbRadius = orbRadius,
             hysteresisPx = 6f * density,
             currentSelectedIndex = selectedIndex,
@@ -628,24 +592,29 @@ class PieWheelOverlayView(
             drawLevel1Scene(canvas, p, offsetX, offsetY)
         }
 
-        // Top Floating Tab-Grade Liquid Glass Status Capsule (full untruncated sector name)
+        // The status capsule must not cover a target, including the first slot on a high swipe.
         val bannerText = buildBannerText()
-        val maxPillW = (width - 28f * density).coerceAtLeast(160f * density)
+        val landscape = width > height && !isSubmenuActive
+        val centerX = if (!landscape) width / 2f else width * (if (cornerIsLeft) .75f else .25f)
+        val maxPillW = (if (landscape) width / 2f else width.toFloat()) - 28f * density
         val horizPad = 38f * density
         val textW = pillTextPaint.measureText(bannerText)
         val singleLineW = textW + horizPad
-        val pillTop = (height * 0.10f).coerceAtLeast(54f * density)
+        val inset = (height * .1f).coerceAtLeast(54f * density)
+        val pillTop = if (!landscape && !isSubmenuActive && sideLayout?.bannerBelow == true) {
+            height - inset - 60f * density
+        } else inset
 
         if (singleLineW <= maxPillW) {
             val pillH = 38f * density
             pillRect.set(
-                width / 2f - singleLineW / 2f,
+                centerX - singleLineW / 2f,
                 pillTop,
-                width / 2f + singleLineW / 2f,
+                centerX + singleLineW / 2f,
                 pillTop + pillH,
             )
             drawTabGradeLiquidGlassCapsule(canvas, pillRect, pillH / 2f)
-            canvas.drawText(bannerText, width / 2f, pillTop + pillH * 0.64f, pillTextPaint)
+            canvas.drawText(bannerText, centerX, pillTop + pillH * 0.64f, pillTextPaint)
         } else {
             val maxTextWInt = (maxPillW - horizPad).toInt().coerceAtLeast(64)
             val layout = if (bannerText == cachedBannerText && maxTextWInt == cachedBannerWidth && cachedBannerLayout != null) {
@@ -665,9 +634,9 @@ class PieWheelOverlayView(
             }
             val pillH = (layout.height + 18f * density).coerceAtLeast(38f * density)
             pillRect.set(
-                width / 2f - maxPillW / 2f,
+                centerX - maxPillW / 2f,
                 pillTop,
-                width / 2f + maxPillW / 2f,
+                centerX + maxPillW / 2f,
                 pillTop + pillH,
             )
             drawTabGradeLiquidGlassCapsule(canvas, pillRect, 19f * density)
@@ -720,9 +689,8 @@ class PieWheelOverlayView(
             val isSelected = i == selectedIndex && pointerZone == PiePointerZone.SLOT
             val baseR = if (isSelected) orbSelectedRadius else orbRadius
             val rOrb = baseR * p.coerceAtLeast(0.45f)
-            val boost = if (isSelected && !isCorner) 9f * density / orb.radius else 0f
-            val cx = anchorX + (orb.cx - anchorX) * (p + boost)
-            val cy = anchorY + (orb.cy - anchorY) * (p + boost)
+            val cx = anchorX + (orb.cx - anchorX) * p
+            val cy = anchorY + (orb.cy - anchorY) * p
 
             drawOrbItem(
                 canvas = canvas,
@@ -781,7 +749,7 @@ class PieWheelOverlayView(
             helper != null &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             canvas.isHardwareAccelerated &&
-            glassStyle.enableGlassBlur &&
+            glassEnabled &&
             width > 0 &&
             height > 0
         ) {
@@ -1013,81 +981,29 @@ class PieWheelOverlayView(
         }
     }
 
-    private fun presetGlassColors(highlighted: Boolean, dimAlphaFactor: Float): Pair<Int, Int> {
+    private fun wheelColors(highlighted: Boolean, dimAlphaFactor: Float): Pair<Int, Int> {
         fun scaleAlpha(alpha: Int): Int = (alpha * dimAlphaFactor).toInt().coerceIn(0, 255)
         if (highlighted) {
-            val top = Color.argb(scaleAlpha(if (glassStyle.enableGlassBlur) 232 else 255), accentRed, accentGreen, accentBlue)
+            val top = Color.argb(scaleAlpha(if (glassEnabled) 232 else 255), accentRed, accentGreen, accentBlue)
             val botR = (accentRed * 0.72f).toInt().coerceIn(0, 255)
             val botG = (accentGreen * 0.76f).toInt().coerceIn(0, 255)
             val botB = (accentBlue * 0.94f).toInt().coerceIn(0, 255)
-            return top to Color.argb(scaleAlpha(if (glassStyle.enableGlassBlur) 210 else 255), botR, botG, botB)
+            return top to Color.argb(scaleAlpha(if (glassEnabled) 210 else 255), botR, botG, botB)
         }
-        if (!glassStyle.enableGlassBlur) {
+        if (!glassEnabled) {
             return if (isDark) {
                 Color.argb(scaleAlpha(255), 38, 40, 46) to Color.argb(scaleAlpha(255), 32, 34, 38)
             } else {
                 Color.argb(scaleAlpha(255), 255, 255, 255) to Color.argb(scaleAlpha(255), 245, 246, 250)
             }
         }
-        return when (glassStyle.blurPreset) {
-            OverlayBlurPreset.LIQUID_GLASS -> if (isDark) {
-                Color.argb(scaleAlpha(172), 48, 54, 66) to Color.argb(scaleAlpha(132), 26, 30, 38)
-            } else {
-                Color.argb(scaleAlpha(218), 255, 255, 255) to Color.argb(scaleAlpha(170), 238, 244, 252)
-            }
-            OverlayBlurPreset.COLORED_THICK -> if (isDark) {
-                Color.argb(scaleAlpha(212), 36, 44, 60) to Color.argb(scaleAlpha(186), 28, 36, 52)
-            } else {
-                Color.argb(scaleAlpha(238), 244, 248, 254) to Color.argb(scaleAlpha(218), 226, 236, 250)
-            }
-            OverlayBlurPreset.REGULAR -> if (isDark) {
-                Color.argb(scaleAlpha(194), 34, 38, 48) to Color.argb(scaleAlpha(168), 24, 28, 36)
-            } else {
-                Color.argb(scaleAlpha(226), 250, 251, 254) to Color.argb(scaleAlpha(200), 238, 241, 246)
-            }
-            OverlayBlurPreset.THIN -> if (isDark) {
-                Color.argb(scaleAlpha(134), 32, 36, 46) to Color.argb(scaleAlpha(104), 22, 26, 34)
-            } else {
-                Color.argb(scaleAlpha(182), 255, 255, 255) to Color.argb(scaleAlpha(142), 245, 248, 252)
-            }
-            OverlayBlurPreset.CRYSTAL -> if (isDark) {
-                Color.argb(scaleAlpha(106), 44, 48, 58) to Color.argb(scaleAlpha(78), 30, 34, 42)
-            } else {
-                Color.argb(scaleAlpha(154), 255, 255, 255) to Color.argb(scaleAlpha(114), 248, 250, 255)
-            }
+        return if (isDark) {
+            Color.argb(scaleAlpha(172), 48, 54, 66) to Color.argb(scaleAlpha(132), 26, 30, 38)
+        } else {
+            Color.argb(scaleAlpha(218), 255, 255, 255) to Color.argb(scaleAlpha(170), 238, 244, 252)
         }
     }
 
-    private fun drawRimStrokeCircle(canvas: Canvas, cx: Float, cy: Float, radius: Float, highlighted: Boolean, dimAlphaFactor: Float) {
-        if (glassStyle.strokeStyle == OverlayStrokeStyle.NONE) return
-        fun scaleAlpha(alpha: Int): Int = (alpha * dimAlphaFactor).toInt().coerceIn(0, 255)
-        val intensity = when (glassStyle.strokeStyle) {
-            OverlayStrokeStyle.SMALL -> 0.72f
-            OverlayStrokeStyle.MIDDLE -> 0.95f
-            OverlayStrokeStyle.BIG -> 1.0f
-            OverlayStrokeStyle.NONE -> 0f
-        }
-        val startA = ((if (highlighted) 245 else if (isDark) 190 else 248) * intensity).toInt()
-        val midA = ((if (isDark) 44 else 85) * intensity).toInt()
-        val endA = ((if (highlighted) 150 else if (isDark) 110 else 190) * intensity).toInt()
-        rimStrokePaint.shader = LinearGradient(
-            cx - radius, cy - radius,
-            cx + radius, cy + radius,
-            intArrayOf(
-                Color.argb(scaleAlpha(startA), 255, 255, 255),
-                Color.argb(scaleAlpha(midA), 255, 255, 255),
-                Color.argb(scaleAlpha(endA), 255, 255, 255),
-            ),
-            floatArrayOf(0f, 0.5f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-        canvas.drawCircle(cx, cy, radius - rimStrokePaint.strokeWidth * 0.5f, rimStrokePaint)
-        rimStrokePaint.shader = null
-    }
-
-    /**
-     * Luminous Light/Dark crystal glass matching Quick Search's unified [FloatingGlassStyle].
-     */
     private fun drawTabGradeLiquidGlassOrb(
         canvas: Canvas,
         cx: Float,
@@ -1103,8 +1019,7 @@ class PieWheelOverlayView(
             canvas.drawCircle(cx, cy + 2f * density, radius, orbShadowPaint)
         }
 
-        fun scaleAlpha(alpha: Int): Int = (alpha * dimAlphaFactor).toInt().coerceIn(0, 255)
-        val (cTop, cBot) = presetGlassColors(highlighted, dimAlphaFactor)
+        val (cTop, cBot) = wheelColors(highlighted, dimAlphaFactor)
         glassFillPaint.shader = LinearGradient(
             cx - radius, cy - radius,
             cx + radius, cy + radius,
@@ -1115,37 +1030,21 @@ class PieWheelOverlayView(
         canvas.drawCircle(cx, cy, radius, glassFillPaint)
         glassFillPaint.shader = null
 
-        if (glassStyle.enableGlassBlur) {
-            val sheenMax = when (glassStyle.blurPreset) {
-                OverlayBlurPreset.LIQUID_GLASS -> if (highlighted) 128 else if (isDark) 88 else 148
-                OverlayBlurPreset.COLORED_THICK -> if (highlighted) 110 else if (isDark) 68 else 118
-                OverlayBlurPreset.REGULAR -> if (highlighted) 96 else if (isDark) 56 else 96
-                OverlayBlurPreset.THIN -> if (highlighted) 120 else if (isDark) 78 else 132
-                OverlayBlurPreset.CRYSTAL -> if (highlighted) 136 else if (isDark) 96 else 160
-            }
-            glassSheenPaint.shader = RadialGradient(
-                cx - radius * 0.34f,
-                cy - radius * 0.36f,
-                radius * 0.90f,
-                intArrayOf(
-                    Color.argb(scaleAlpha(sheenMax), 255, 255, 255),
-                    Color.argb(0, 255, 255, 255),
-                ),
-                floatArrayOf(0f, 1f),
-                Shader.TileMode.CLAMP,
+        if (glassEnabled) {
+            rimStrokePaint.alpha = (255 * dimAlphaFactor).roundToInt().coerceIn(0, 255)
+            rimStrokePaint.shader = LinearGradient(
+                cx - radius, cy - radius, cx + radius, cy + radius, rimColors, null, Shader.TileMode.CLAMP,
             )
-            canvas.drawCircle(cx, cy, radius - 1f * density, glassSheenPaint)
-            glassSheenPaint.shader = null
+            canvas.drawCircle(cx, cy, radius - rimStrokePaint.strokeWidth * 0.5f, rimStrokePaint)
+            rimStrokePaint.shader = null
         }
-
-        drawRimStrokeCircle(canvas, cx, cy, radius, highlighted, dimAlphaFactor)
     }
 
     private fun drawTabGradeLiquidGlassCapsule(canvas: Canvas, rect: RectF, cornerRadius: Float) {
         orbShadowPaint.alpha = if (isDark) 18 else 10
         canvas.drawRoundRect(rect, cornerRadius, cornerRadius, orbShadowPaint)
 
-        val (cTop, cBot) = presetGlassColors(highlighted = false, dimAlphaFactor = 1f)
+        val (cTop, cBot) = wheelColors(highlighted = false, dimAlphaFactor = 1f)
         glassFillPaint.shader = LinearGradient(
             rect.left, rect.top,
             rect.right, rect.bottom,
@@ -1156,23 +1055,10 @@ class PieWheelOverlayView(
         canvas.drawRoundRect(rect, cornerRadius, cornerRadius, glassFillPaint)
         glassFillPaint.shader = null
 
-        if (glassStyle.strokeStyle != OverlayStrokeStyle.NONE) {
-            val intensity = when (glassStyle.strokeStyle) {
-                OverlayStrokeStyle.SMALL -> 0.72f
-                OverlayStrokeStyle.MIDDLE -> 0.95f
-                OverlayStrokeStyle.BIG -> 1.0f
-                OverlayStrokeStyle.NONE -> 0f
-            }
+        if (glassEnabled) {
+            rimStrokePaint.alpha = 255
             rimStrokePaint.shader = LinearGradient(
-                rect.left, rect.top,
-                rect.right, rect.bottom,
-                intArrayOf(
-                    Color.argb(((if (isDark) 185 else 245) * intensity).toInt(), 255, 255, 255),
-                    Color.argb(((if (isDark) 40 else 80) * intensity).toInt(), 255, 255, 255),
-                    Color.argb(((if (isDark) 105 else 185) * intensity).toInt(), 255, 255, 255),
-                ),
-                floatArrayOf(0f, 0.5f, 1f),
-                Shader.TileMode.CLAMP,
+                rect.left, rect.top, rect.right, rect.bottom, rimColors, null, Shader.TileMode.CLAMP,
             )
             canvas.drawRoundRect(rect, cornerRadius, cornerRadius, rimStrokePaint)
             rimStrokePaint.shader = null
