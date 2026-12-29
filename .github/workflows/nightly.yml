@@ -1,0 +1,155 @@
+name: Nightly
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'app/**'
+      - 'copyevo/**'
+      - 'ppocr-sdk/**'
+      - 'gradle/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/nightly.yml'
+      - '.github/scripts/sign-release.sh'
+  workflow_dispatch:
+    inputs:
+      all_variants:
+        description: 'Build all 5 release APKs instead of tiny only'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    env:
+      ALL_VARIANTS: ${{ inputs.all_variants || false }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 20
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install Android platform and build tools
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "Android SDK not found at $SDK_ROOT" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -path '*/bin/sdkmanager' 2>/dev/null | sort -V | tail -1 || true)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-37.2" "build-tools;36.0.0" "platform-tools"
+
+      - name: Run unit tests
+        run: |
+          if [ "$ALL_VARIANTS" = "true" ]; then
+            ./gradlew :app:testTinyDebugUnitTest :copyevo:testTinyDebugUnitTest --no-daemon --console=plain
+          else
+            ./gradlew :app:testTinyDebugUnitTest --no-daemon --console=plain
+          fi
+
+      - name: Build release APKs
+        run: |
+          if [ "$ALL_VARIANTS" = "true" ]; then
+            ./gradlew \
+              :app:assembleNoModelRelease \
+              :app:assembleTinyRelease \
+              :app:assembleFullRelease \
+              :copyevo:assembleTinyRelease \
+              :copyevo:assembleFullRelease \
+              --no-daemon --console=plain
+          else
+            ./gradlew :app:assembleTinyRelease --no-daemon --console=plain
+          fi
+
+      - name: Sign release APKs
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          EXPECTED=1
+          if [ "$ALL_VARIANTS" = "true" ]; then
+            EXPECTED=5
+          fi
+          EXPECTED_APK_COUNT="$EXPECTED" bash .github/scripts/sign-release.sh "$RUNNER_TEMP/dist"
+
+      - name: Generate nightly release notes
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_TIME="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M:%S CST')"
+          {
+            echo "SearchEVO MIUIX Nightly (\`${SHORT_SHA}\`)"
+            echo
+            echo "- 构建时间：${BUILD_TIME}"
+            echo "- 提交：\`${GITHUB_SHA}\`"
+            echo "- 说明：自动由 \`main\` 最新提交构建的预览包，与正式版使用相同签名证书，可直接覆盖安装。"
+            echo
+            echo "### 最近提交"
+            git log -n 5 --pretty=format:'- `%h` %s'
+            echo
+            echo
+            echo "### APK"
+            for apk in "$RUNNER_TEMP/dist"/*.apk; do
+              echo "- \`$(basename "$apk")\`"
+            done
+            echo
+            echo "校验值见 \`SHA256SUMS.txt\`。"
+          } > "$RUNNER_TEMP/release-notes.md"
+
+      - name: Update nightly tag and publish Pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="nightly"
+          DIST="$RUNNER_TEMP/dist"
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TITLE="SearchEVO MIUIX Nightly ($SHORT_SHA)"
+
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$TAG"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DIST"/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" \
+              --title "$TITLE" \
+              --notes-file "$NOTES" \
+              --prerelease \
+              --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "$DIST"/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" \
+              --notes-file "$NOTES" \
+              --prerelease
+          fi
