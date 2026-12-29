@@ -8,14 +8,9 @@ import com.searchevo.miuix.data.OcrModelProfileOption
 
 /**
  * Lightweight stub for the `noModel` flavor (~5 MB APK without ONNX Runtime / OpenCV).
- * Offline recognition cleanly reports unavailability so online / CopyEVO / system engines handle OCR.
+ * Offline recognition cleanly reports unavailability so online / CopyEVO engines handle OCR.
  */
 object CopyEvoOcrEngine {
-
-    fun setPendingScreenshot(bitmap: Bitmap) = OcrHandoff.setPendingScreenshot(bitmap)
-    fun consumePendingScreenshot(): Bitmap? = OcrHandoff.consumePendingScreenshot()
-    fun setPendingSystemBlocks(blocks: List<OcrTextBlock>) = OcrHandoff.setPendingSystemBlocks(blocks)
-    fun consumePendingSystemBlocks(): List<OcrTextBlock>? = OcrHandoff.consumePendingSystemBlocks()
 
     fun isLocalEnginePackaged(): Boolean = false
 
@@ -31,7 +26,7 @@ object CopyEvoOcrEngine {
     ): OcrModelProfileOption? = null
 
     fun modelStatusSummary(context: Context): String =
-        "无模型版不含本地推理库（请用百度/讯飞在线 OCR、外接 CopyEVO 或系统直取）"
+        "无模型版不含本地推理库（请选择在线 OCR 或 CopyEVO 插件）"
 
     suspend fun clearImportedModels(context: Context): Boolean = false
 
@@ -43,6 +38,6 @@ object CopyEvoOcrEngine {
         bitmap: Bitmap,
         config: OcrConfig,
     ): OcrRecognitionOutput {
-        error("当前为无模型精简版，请切换百度/讯飞在线 OCR、外接 CopyEVO 或系统无障碍识屏")
+        error("无模型版不支持离线识字，请选择并配置在线 OCR 引擎")
     }
 }

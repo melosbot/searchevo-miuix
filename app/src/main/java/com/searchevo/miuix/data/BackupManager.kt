@@ -39,6 +39,7 @@ object BackupManager {
 
     private val json = Json {
         ignoreUnknownKeys = true
+        coerceInputValues = true
         encodeDefaults = true
         prettyPrint = true
     }
@@ -165,8 +166,8 @@ object BackupManager {
             }
 
             when {
-                nativeJson != null -> parseNativeSettingsJson(nativeJson!!, savedIconPathByName)
-                legacyJson != null -> parseLegacyInfoJson(context, JSONObject(legacyJson!!), savedIconPathByName, currentSettings)
+                nativeJson != null -> parseNativeSettingsJson(nativeJson, savedIconPathByName)
+                legacyJson != null -> parseLegacyInfoJson(context, JSONObject(legacyJson), savedIconPathByName, currentSettings)
                 else -> BackupImportSummary(false, errorMessage = "压缩包中未找到 info.json 或 miuix_settings.json") to null
             }
         }.getOrElse { err ->

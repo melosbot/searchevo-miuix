@@ -286,13 +286,12 @@ fun WheelEditorSheet(
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
                 if (count > 1) {
-                    ReorderModeTogglePill(
-                        isReordering = sorting,
-                        onToggle = {
-                            focus.clearFocus()
-                            sorting = !sorting
-                        },
-                    )
+                    GlassIconButton(onClick = {
+                        focus.clearFocus()
+                        sorting = !sorting
+                    }) {
+                        ReorderModeIcon(sorting, EvoIcons.SizeGlassTopBar)
+                    }
                 }
             }
         },

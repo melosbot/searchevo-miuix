@@ -1045,6 +1045,6 @@ private fun PinnedAppsHeader(count: Int, sorting: Boolean, onToggle: () -> Unit)
             modifier = Modifier.weight(1f),
             insideMargin = PaddingValues(4.dp),
         )
-        if (count > 1) ReorderModeTogglePill(isReordering = sorting, onToggle = onToggle)
+        if (count > 1) ReorderModeButton(isReordering = sorting, onToggle = onToggle)
     }
 }

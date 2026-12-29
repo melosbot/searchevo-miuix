@@ -1,11 +1,16 @@
 package com.searchevo.miuix
 
+import android.app.Instrumentation
 import android.content.ComponentName
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -19,10 +24,14 @@ import com.searchevo.miuix.data.SearchFilterTab
 import com.searchevo.miuix.data.SearchSectionType
 import com.searchevo.miuix.data.SuggestionSourceOption
 import com.searchevo.miuix.data.UserSettings
+import com.searchevo.miuix.ui.HyperGlassHelper
 import com.searchevo.miuix.ui.SearchEvoViewModel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,12 +39,130 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
+import org.robolectric.shadows.ShadowChoreographer
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = SearchEvoApp::class, qualifiers = "w411dp-h526dp-xhdpi")
 @ConscryptMode(ConscryptMode.Mode.OFF)
 class QuickSearchLayoutTest {
+    private fun advanceFrames(count: Int) {
+        repeat(count) {
+            Snapshot.sendApplyNotifications()
+            shadowOf(Looper.getMainLooper()).idleFor(16, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun withAnimatedOverlay(check: OverlaySearchActivity.() -> Unit) {
+        withSearchActivity(OverlaySearchActivity::class.java) {
+            awaitSearchItem("扫码")
+            advanceFrames(30)
+            // Pause after attaching the window, or one idleFor call drains the whole exit.
+            ShadowChoreographer.setPaused(true)
+            try {
+                (this as OverlaySearchActivity).check()
+            } finally {
+                ShadowChoreographer.setPaused(false)
+            }
+        }
+    }
+
+    @Test
+    fun `glass scene survives closing frames but is never reused by the next window`() {
+        runBlocking { SearchEvoApp.instance.settingsStore.replaceSettings(UserSettings(enableGlassBlur = true)) }
+        val frame = Bitmap.createBitmap(64, 96, Bitmap.Config.ARGB_8888)
+        HyperGlassHelper.setPendingOverlayScreenshot(frame)
+        lateinit var overlay: OverlaySearchActivity
+        withAnimatedOverlay {
+            overlay = this
+            assertSame(frame, backdropBitmap)
+            onBackPressedDispatcher.onBackPressed()
+            assertFalse(isFinishing)
+            advanceFrames(4)
+            assertFalse(isFinishing)
+            assertSame(frame, overlay.backdropBitmap)
+            onBackPressedDispatcher.onBackPressed()
+            assertFalse(isFinishing)
+            advanceFrames(24)
+            assertTrue(isFinishing)
+            assertSame(frame, overlay.backdropBitmap)
+        }
+        assertNull(overlay.backdropBitmap)
+        withSearchActivity(OverlaySearchActivity::class.java) {
+            awaitSearchItem("扫码")
+            assertNull((this as OverlaySearchActivity).backdropBitmap)
+        }
+    }
+
+    @Test
+    fun `back can reverse into a new request and an outside tap then closes the reopened panel`() {
+        val app = SearchEvoApp.instance
+        runBlocking { app.settingsStore.replaceSettings(UserSettings(enableGlassBlur = true, suggestionSource = SuggestionSourceOption.OFF)) }
+        withAnimatedOverlay {
+            val vm = ViewModelProvider(this)[SearchEvoViewModel::class.java]
+            vm.setQuery("test")
+            awaitSearchItem("清除")
+            advanceFrames(30)
+            onBackPressedDispatcher.onBackPressed()
+            advanceFrames(4)
+            assertFalse(isFinishing)
+            val newFrame = Bitmap.createBitmap(64, 96, Bitmap.Config.ARGB_8888)
+            HyperGlassHelper.setPendingOverlayScreenshot(newFrame)
+            Instrumentation().callActivityOnNewIntent(this, Intent(this, OverlaySearchActivity::class.java))
+            advanceFrames(30)
+            assertFalse(isFinishing)
+            assertSame(newFrame, backdropBitmap)
+            assertEquals("test", vm.queryField.text.toString())
+            awaitSearchItem("清除")
+            val down = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 4f, 80f, 0)
+                try { dispatchTouchEvent(event) } finally { event.recycle() }
+                advanceFrames(1)
+            }
+            assertFalse(isFinishing)
+            advanceFrames(24)
+            assertTrue(isFinishing)
+        }
+    }
+
+    @Test
+    fun `left search and right scan stay anchored without a cancel button`() {
+        val app = SearchEvoApp.instance
+        val options = UserSettings(enableGlassBlur = false, suggestionSource = SuggestionSourceOption.OFF)
+        runBlocking { app.settingsStore.replaceSettings(options) }
+        val url = "https://example.org/test"
+        for (submit in listOf(false, true)) {
+            withSearchActivity(OverlaySearchActivity::class.java) {
+                val vm = ViewModelProvider(this)[SearchEvoViewModel::class.java]
+                fun icon(label: String) = awaitSearchItem(label).also {
+                    assertEquals(Role.Button, it.config.getOrNull(SemanticsProperties.Role))
+                    assertEquals(listOf(label), it.config.getOrNull(SemanticsProperties.ContentDescription))
+                    assertTrue(it.boundsInRoot.width >= 40 * resources.displayMetrics.density)
+                    assertTrue(it.boundsInRoot.height >= 40 * resources.displayMetrics.density)
+                }
+                val initialSearch = icon("搜索")
+                val scan = icon("扫码")
+                assertTrue(initialSearch.boundsInRoot.right <= scan.boundsInRoot.left)
+                vm.setQuery(url)
+                val clear = icon("清除")
+                val search = icon("搜索")
+                assertTrue(search.boundsInRoot.right <= clear.boundsInRoot.left)
+                assertTrue(clear.boundsInRoot.right <= scan.boundsInRoot.left)
+                if (submit) {
+                    assertTrue(search.config[SemanticsActions.OnClick].action!!.invoke())
+                    assertEquals(url, shadowOf(app).nextStartedActivity.dataString)
+                    assertTrue(isFinishing)
+                } else {
+                    assertTrue(clear.config[SemanticsActions.OnClick].action!!.invoke())
+                    assertTrue(vm.queryField.text.isEmpty())
+                    assertTrue(shadowOf(app).peekNextStartedActivity() == null)
+                    assertFalse(isFinishing)
+                }
+            }
+        }
+    }
+
     @Test
     fun `icon engines retain button semantics and category pills switch the results`() {
         val settings = UserSettings(engineDisplayMode = ItemDisplayMode.ICON_ONLY)

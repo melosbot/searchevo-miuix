@@ -63,17 +63,10 @@ object OnlineOcrEngines {
         }.getOrDefault(false)
     }
 
-    fun launchCopyEvoPlugin(context: Context): Boolean {
-        if (!isCopyEvoInstalled(context)) return false
-        val intent = Intent(COPY_EVO_ACTION_OCR).apply {
-            setPackage(COPY_EVO_PACKAGE)
-            putExtra("callerPackage", context.packageName)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        return runCatching {
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
+    fun copyEvoIntent(context: Context): Intent = Intent(COPY_EVO_ACTION_OCR).apply {
+        setPackage(COPY_EVO_PACKAGE)
+        putExtra("callerPackage", context.packageName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
     fun isCopyEvoResult(intent: Intent): Boolean = intent.action == Intent.ACTION_VIEW &&
@@ -151,7 +144,7 @@ object OnlineOcrEngines {
         val apiKey = config.baiduApiKey.trim()
         val secretKey = config.baiduSecretKey.trim()
         if (apiKey.isEmpty() || secretKey.isEmpty()) {
-            error("请先在「设置 → OCR 识别」填写百度 OCR API Key 与 Secret Key")
+            error("请先在「设置 → 识屏与扫码」填写百度 OCR API Key 与 Secret Key")
         }
 
         val start = System.currentTimeMillis()
@@ -211,7 +204,7 @@ object OnlineOcrEngines {
         val appId = config.xunfeiAppId.trim()
         val apiKey = config.xunfeiApiKey.trim()
         if (appId.isEmpty() || apiKey.isEmpty()) {
-            error("请先在「设置 → OCR 识别」填写讯飞 OCR AppID 与 APIKey")
+            error("请先在「设置 → 识屏与扫码」填写讯飞 OCR AppID 与 APIKey")
         }
 
         val start = System.currentTimeMillis()

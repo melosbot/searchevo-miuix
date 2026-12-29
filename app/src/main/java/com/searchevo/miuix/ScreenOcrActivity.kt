@@ -1,12 +1,16 @@
 package com.searchevo.miuix
 
+import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.view.Choreographer
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -78,10 +82,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.searchevo.miuix.data.ActionRouter
 import com.searchevo.miuix.data.ItemDisplayMode
+import com.searchevo.miuix.data.OcrCaptureMode
 import com.searchevo.miuix.data.OcrConfig
 import com.searchevo.miuix.data.OcrEngineOption
 import com.searchevo.miuix.data.SearchEngine
@@ -91,6 +97,8 @@ import com.searchevo.miuix.ocr.CopyEvoOcrEngine
 import com.searchevo.miuix.ocr.OcrTextBlock
 import com.searchevo.miuix.ocr.OnlineOcrEngines
 import com.searchevo.miuix.service.EvoAccessibilityService
+import com.searchevo.miuix.service.RootOcrCapture
+import com.searchevo.miuix.service.captureOcrFrame
 import com.searchevo.miuix.ui.components.EngineItemChip
 import com.searchevo.miuix.ui.components.EvoIcons
 import com.searchevo.miuix.ui.components.EvoSymbolIcon
@@ -100,11 +108,17 @@ import com.searchevo.miuix.ui.components.JiebaTokenFlow
 import com.searchevo.miuix.ui.components.disableOverlayWindowTransition
 import com.searchevo.miuix.ui.components.panelScroll
 import com.searchevo.miuix.ui.theme.SearchEvoTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -119,32 +133,160 @@ import top.yukonga.miuix.kmp.icon.symbol.AiScan
 import top.yukonga.miuix.kmp.icon.symbol.Album1
 import top.yukonga.miuix.kmp.icon.symbol.Clear
 import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Copy
 import top.yukonga.miuix.kmp.icon.symbol.Cut
+import top.yukonga.miuix.kmp.icon.symbol.Down
 import top.yukonga.miuix.kmp.icon.symbol.ListView
+import top.yukonga.miuix.kmp.icon.symbol.Search
+import top.yukonga.miuix.kmp.icon.symbol.SelectAll
+import top.yukonga.miuix.kmp.icon.symbol.Share
+import top.yukonga.miuix.kmp.icon.symbol.Translate
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollHorizontal
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/**
- * In-place Direct On-Screen OCR Overlay (`singleInstance` + isolated `taskAffinity=""`)
- * so triggering from any third-party app NEVER pulls SearchEVO's main task to the foreground!
- *
- * The selection canvas stays in full-screen coordinates beneath the floating controls.
- */
+private data class OcrImage(val bitmap: Bitmap, val offlineOnly: Boolean = false)
+
+/** Keep the translucent task empty until capture ends, then draw the static frame. */
 class ScreenOcrActivity : ComponentActivity() {
 
-    private var initialBitmapState = mutableStateOf<Bitmap?>(null)
-    private var initialSystemBlocksState = mutableStateOf<List<OcrTextBlock>>(emptyList())
-    private var isExternalCopyEvoState = mutableStateOf(false)
-    private var errorHintState = mutableStateOf<String?>(null)
+    internal var rootCapture = RootOcrCapture()
+    internal var accessibilityCapture: suspend () -> Bitmap? = { EvoAccessibilityService.instance?.captureOcrFrame() }
+    internal var isAccessibilityReady: () -> Boolean = {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && EvoAccessibilityService.instance != null
+    }
+    private var image by mutableStateOf<OcrImage?>(null)
+    private var pluginBlocks by mutableStateOf<List<OcrTextBlock>?>(null)
+    private var errorHint by mutableStateOf<String?>(null)
+    private var awaitingConsent by mutableStateOf(false)
+    private var capturing by mutableStateOf(false)
+    private val windowFocused = MutableStateFlow(false)
     private var inputJob: Job? = null
     private var galleryUri by mutableStateOf<Uri?>(null)
     private var loadingUri by mutableStateOf<Uri?>(null)
     private var galleryError by mutableStateOf<Int?>(null)
     private var awaitingExternalPicker = false
     private var galleryEntry by mutableStateOf(false)
+
+    private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (!awaitingConsent || isFinishing) return@registerForActivityResult
+        awaitingConsent = false
+        val grant = result.data
+        if (result.resultCode != RESULT_OK || grant == null) {
+            finish()
+            return@registerForActivityResult
+        }
+        capturing = true
+        inputJob = lifecycleScope.launch {
+            try {
+                image = captureOcrFrame(grant)?.let { OcrImage(it) }
+                if (image == null) errorHint = getString(R.string.window_ocr_capture_failed)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                errorHint = getString(R.string.window_ocr_capture_failed)
+            } finally {
+                capturing = false
+            }
+        }
+    }
+
+    private fun requestCapture() {
+        if (awaitingConsent || capturing || awaitingExternalPicker || isFinishing) return
+        val config = SearchEvoApp.instance.settingsStore.currentSnapshot()?.ocrConfig
+        if (config?.engine?.canRecognizeBitmap() != true && !CopyEvoOcrEngine.isLocalEnginePackaged()) {
+            errorHint = getString(R.string.window_ocr_missing_engine)
+            return
+        }
+        inputJob?.cancel()
+        pluginBlocks = null
+        errorHint = null
+        when (config?.effectiveCaptureMode ?: OcrCaptureMode.ACCESSIBILITY) {
+            OcrCaptureMode.ROOT -> {
+                requestRootCapture()
+                return
+            }
+            OcrCaptureMode.ACCESSIBILITY -> {
+                requestAccessibilityCapture()
+                return
+            }
+            OcrCaptureMode.MEDIA_PROJECTION -> Unit
+        }
+        awaitingConsent = true
+        try {
+            val manager = checkNotNull(getSystemService(MediaProjectionManager::class.java))
+            consent.launch(manager.createScreenCaptureIntent())
+        } catch (_: RuntimeException) {
+            awaitingConsent = false
+            errorHint = getString(R.string.window_ocr_capture_failed)
+        }
+    }
+
+    private fun screenUnlocked(): Boolean =
+        getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false &&
+            getSystemService(PowerManager::class.java)?.isInteractive == true
+
+    private fun requestAccessibilityCapture() {
+        if (!isAccessibilityReady()) {
+            errorHint = getString(R.string.window_ocr_accessibility_disabled)
+            return
+        }
+        capturing = true
+        inputJob = lifecycleScope.launch {
+            try {
+                val frame = if (readyForCaptureFrame(requireRoot = false)) accessibilityCapture() else null
+                image = frame?.let { OcrImage(it) }
+                if (image == null) errorHint = getString(R.string.window_ocr_accessibility_failed)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                errorHint = getString(R.string.window_ocr_accessibility_failed)
+            } finally {
+                capturing = false
+            }
+        }
+    }
+
+    private fun requestRootCapture() {
+        capturing = true
+        inputJob = lifecycleScope.launch {
+            try {
+                val frame = if (screenUnlocked()) rootCapture.capture { readyForCaptureFrame(requireRoot = true) } else null
+                image = frame?.let { OcrImage(it, offlineOnly = true) }
+                if (image == null) errorHint = getString(R.string.window_ocr_root_failed)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                errorHint = getString(R.string.window_ocr_root_failed)
+            } finally {
+                capturing = false
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        windowFocused.value = hasFocus
+    }
+
+    // Let the tile shade, setup card or superuser prompt leave the screen before the single frame.
+    private suspend fun readyForCaptureFrame(requireRoot: Boolean): Boolean = withTimeoutOrNull(1_500) {
+        if (!hasWindowFocus()) windowFocused.first { it }
+        awaitNextFrame()
+        val settings = SearchEvoApp.instance.settingsStore.currentSnapshot()
+        !isFinishing && hasWindowFocus() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            screenUnlocked() && (!requireRoot || settings?.ocrConfig?.useRootScreenshot == true)
+    } == true
+
+    private suspend fun awaitNextFrame() = suspendCancellableCoroutine<Unit> { cont ->
+        val choreographer = Choreographer.getInstance()
+        val callback = Choreographer.FrameCallback { if (cont.isActive) cont.resume(Unit) }
+        choreographer.postFrameCallback(callback)
+        cont.invokeOnCancellation { choreographer.removeFrameCallback(callback) }
+    }
 
     // Only the system picker supplies the URI; this activity is also exported for screen OCR.
     private val photoPicker = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -176,10 +318,9 @@ class ScreenOcrActivity : ComponentActivity() {
             val bitmap = loadBitmapFromUri(this@ScreenOcrActivity, uri)
             if (bitmap != null) {
                 galleryUri = uri
-                initialBitmapState.value = bitmap
-                initialSystemBlocksState.value = emptyList()
-                isExternalCopyEvoState.value = false
-                errorHintState.value = null
+                image = OcrImage(bitmap)
+                pluginBlocks = null
+                errorHint = null
             } else {
                 galleryError = R.string.ocr_image_read_failed
             }
@@ -200,7 +341,8 @@ class ScreenOcrActivity : ComponentActivity() {
         consumeIntent(intent, savedInstanceState)
 
         setContent {
-            // Leave the tools page visible behind the picker, without the screen OCR setup card.
+            // Never capture our own setup card or progress indicator.
+            if (awaitingConsent || capturing || isFinishing) return@setContent
             val awaitingImage = galleryEntry && galleryUri == null && galleryError == null
             if (awaitingImage && loadingUri == null) return@setContent
             val store = SearchEvoApp.instance.settingsStore
@@ -213,11 +355,10 @@ class ScreenOcrActivity : ComponentActivity() {
                     return@SearchEvoTheme
                 }
                 ScreenOcrFullScreenOverlay(
-                    currentBitmap = initialBitmapState.value,
+                    input = image,
                     isFromGallery = galleryEntry || galleryUri != null,
-                    initialSystemBlocks = initialSystemBlocksState.value,
-                    isExternalCopyEvo = isExternalCopyEvoState.value,
-                    initialErrorHint = galleryError?.let { stringResource(it) } ?: errorHintState.value,
+                    pluginBlocks = pluginBlocks,
+                    initialErrorHint = galleryError?.let { stringResource(it) } ?: errorHint,
                     ocrConfig = settings.ocrConfig,
                     enableGlassBlur = settings.enableGlassBlur,
                     engineDisplayMode = settings.engineDisplayMode,
@@ -243,10 +384,10 @@ class ScreenOcrActivity : ComponentActivity() {
                         }
                         runCatching { startActivity(Intent.createChooser(shareIntent, "分享 OCR 文字")) }
                     },
-                    onOpenAccessibility = {
-                        EvoAccessibilityService.openAccessibilitySettings(this)
-                    },
+                    onCapture = ::requestCapture,
                     onPickImage = ::pickImage,
+                    onOpenAccessibility = { EvoAccessibilityService.openAccessibilitySettings(this) },
+                    isAccessibilityReady = isAccessibilityReady(),
                     onBack = { finish() },
                 )
             }
@@ -254,6 +395,7 @@ class ScreenOcrActivity : ComponentActivity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(STATE_CONSENT, awaitingConsent)
         outState.putBoolean(STATE_PICKING, awaitingExternalPicker)
         outState.putString(STATE_IMAGE, (loadingUri ?: galleryUri)?.toString())
         super.onSaveInstanceState(outState)
@@ -261,28 +403,25 @@ class ScreenOcrActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations && !awaitingExternalPicker && !isFinishing) {
-            inputJob?.cancel()
-            initialBitmapState.value = null
-            initialSystemBlocksState.value = emptyList()
-            finish()
-        }
+        if (!isChangingConfigurations && !awaitingConsent && !awaitingExternalPicker && !isFinishing) finish()
     }
 
     override fun onDestroy() {
         inputJob?.cancel()
-        initialBitmapState.value = null
-        initialSystemBlocksState.value = emptyList()
         super.onDestroy()
+        image = null
+        pluginBlocks = null
     }
 
     override fun finish() {
+        inputJob?.cancel()
         super.finish()
         disableOverlayWindowTransition()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (awaitingConsent || capturing || awaitingExternalPicker || isFinishing) return
         setIntent(intent)
         consumeIntent(intent)
     }
@@ -292,51 +431,47 @@ class ScreenOcrActivity : ComponentActivity() {
         galleryUri = null
         loadingUri = null
         galleryError = null
-        initialBitmapState.value = null
-        initialSystemBlocksState.value = emptyList()
-        isExternalCopyEvoState.value = false
-        errorHintState.value = null
+        image = null
+        pluginBlocks = null
+        errorHint = null
+        awaitingConsent = savedState?.getBoolean(STATE_CONSENT) == true
         awaitingExternalPicker = savedState?.getBoolean(STATE_PICKING) == true
+        if (awaitingConsent) return
         val restoredImage = savedState?.getString(STATE_IMAGE)?.let(Uri::parse)
         galleryEntry = intent?.action == ACTION_PICK_IMAGE || restoredImage != null
         if (galleryEntry) {
             if (restoredImage != null) loadGalleryImage(restoredImage) else pickImage()
         } else if (intent != null && OnlineOcrEngines.isCopyEvoResult(intent)) {
-            isExternalCopyEvoState.value = true
             inputJob = lifecycleScope.launch {
-                val blocks = OnlineOcrEngines.parseCopyEvoIntent(this@ScreenOcrActivity, intent)
-                initialSystemBlocksState.value = blocks.orEmpty()
-                if (blocks == null) errorHintState.value = "无法读取 CopyEVO 返回的识别结果"
+                pluginBlocks = OnlineOcrEngines.parseCopyEvoIntent(this@ScreenOcrActivity, intent).orEmpty()
+                if (pluginBlocks.isNullOrEmpty()) errorHint = "CopyEVO 插件未返回文字"
             }
-        } else {
-            initialBitmapState.value = CopyEvoOcrEngine.consumePendingScreenshot()
-            initialSystemBlocksState.value = CopyEvoOcrEngine.consumePendingSystemBlocks().orEmpty()
-            errorHintState.value = intent?.getStringExtra(EXTRA_ERROR_HINT)
+        } else if (savedState == null && intent?.component?.className == CAPTURE_ENTRY) {
+            requestCapture()
         }
     }
 
     companion object {
         internal const val ACTION_PICK_IMAGE = "com.searchevo.miuix.action.PICK_IMAGE_FOR_OCR"
+        internal const val CAPTURE_ENTRY = "com.searchevo.miuix.ScreenCapture"
+        private const val STATE_CONSENT = "awaiting_ocr_consent"
         private const val STATE_PICKING = "picking_image"
         private const val STATE_IMAGE = "gallery_image"
-        const val EXTRA_ERROR_HINT = "extra_error_hint"
     }
 }
 
-private fun firstImageCapableEngine(config: OcrConfig): OcrEngineOption = when {
-    CopyEvoOcrEngine.isLocalEnginePackaged() -> OcrEngineOption.PADDLE_OFFLINE
-    config.baiduApiKey.isNotBlank() && config.baiduSecretKey.isNotBlank() -> OcrEngineOption.BAIDU_ACCURATE
-    config.xunfeiAppId.isNotBlank() && config.xunfeiApiKey.isNotBlank() -> OcrEngineOption.XUNFEI_ONLINE
-    else -> OcrEngineOption.BAIDU_GENERAL
+private fun OcrEngineOption.canRecognizeBitmap(): Boolean = when (this) {
+    OcrEngineOption.PADDLE_OFFLINE -> CopyEvoOcrEngine.isLocalEnginePackaged()
+    OcrEngineOption.COPY_EVO_PLUGIN -> false
+    else -> true
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScreenOcrFullScreenOverlay(
-    currentBitmap: Bitmap?,
+    input: OcrImage?,
     isFromGallery: Boolean,
-    initialSystemBlocks: List<OcrTextBlock>,
-    isExternalCopyEvo: Boolean,
+    pluginBlocks: List<OcrTextBlock>?,
     initialErrorHint: String?,
     ocrConfig: OcrConfig,
     enableGlassBlur: Boolean,
@@ -347,25 +482,21 @@ private fun ScreenOcrFullScreenOverlay(
     onSearch: (SearchEngine, String) -> Unit,
     onTranslate: (String) -> Unit,
     onShare: (String) -> Unit,
-    onOpenAccessibility: () -> Unit,
+    onCapture: () -> Unit,
     onPickImage: () -> Unit,
+    onOpenAccessibility: () -> Unit,
+    isAccessibilityReady: Boolean,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
 
-    var activeEngine by remember(ocrConfig.engine, isFromGallery, isExternalCopyEvo, currentBitmap != null) {
-        mutableStateOf(
-            when {
-                isExternalCopyEvo -> OcrEngineOption.COPY_EVO_PLUGIN
-                isFromGallery && ocrConfig.engine == OcrEngineOption.ANDROID_SYSTEM -> firstImageCapableEngine(ocrConfig)
-                ocrConfig.engine == OcrEngineOption.PADDLE_OFFLINE && !CopyEvoOcrEngine.isLocalEnginePackaged() ->
-                    firstImageCapableEngine(ocrConfig)
-                ocrConfig.engine == OcrEngineOption.COPY_EVO_PLUGIN && currentBitmap != null ->
-                    firstImageCapableEngine(ocrConfig)
-                else -> ocrConfig.engine
-            },
-        )
+    // The local-only constraint belongs to the frame, not to a mutable user preference.
+    val currentBitmap = input?.bitmap
+    val offlineOnly = input?.offlineOnly == true
+    var selectedEngine by remember(ocrConfig.engine, input) {
+        mutableStateOf(ocrConfig.engine.takeUnless { it == OcrEngineOption.COPY_EVO_PLUGIN } ?: OcrEngineOption.PADDLE_OFFLINE)
     }
+    val activeEngine = if (offlineOnly) OcrEngineOption.PADDLE_OFFLINE else selectedEngine
     var blocks by remember { mutableStateOf<List<OcrTextBlock>>(emptyList()) }
     var isRecognizing by remember { mutableStateOf(false) }
     var statusLabel by remember { mutableStateOf("正在准备识别…") }
@@ -385,48 +516,17 @@ private fun ScreenOcrFullScreenOverlay(
     var fabOffsetX by remember { mutableFloatStateOf(-1f) }
     var fabOffsetY by remember { mutableFloatStateOf(-1f) }
 
-    LaunchedEffect(currentBitmap, activeEngine, ocrConfig, initialSystemBlocks, isFromGallery, isExternalCopyEvo) {
+    LaunchedEffect(currentBitmap, activeEngine, ocrConfig, pluginBlocks) {
         val bmp = currentBitmap
         selectedIndices.clear()
         selectedTokenIndices.clear()
         showInlineJieba = false
 
-        if (isExternalCopyEvo && !isFromGallery && bmp == null) {
-            isRecognizing = false
-            blocks = initialSystemBlocks
-            listMode = true
-            statusLabel = if (initialSystemBlocks.isEmpty()) {
-                "CopyEVO 插件未返回文字"
-            } else {
-                "CopyEVO 插件 · ${initialSystemBlocks.size} 段"
-            }
-            return@LaunchedEffect
-        }
-
-        if (activeEngine == OcrEngineOption.ANDROID_SYSTEM && !isFromGallery && initialSystemBlocks.isNotEmpty()) {
-            isRecognizing = false
-            blocks = initialSystemBlocks
-            statusLabel = "系统识别 · ${initialSystemBlocks.size} 段"
-            return@LaunchedEffect
-        }
-
         if (bmp == null) {
             isRecognizing = false
-            if (initialSystemBlocks.isNotEmpty()) {
-                blocks = initialSystemBlocks
-                listMode = true
-                statusLabel = "系统识别 · ${initialSystemBlocks.size} 段"
-            } else {
-                blocks = emptyList()
-                statusLabel = initialErrorHint ?: "请选择图片进行识字"
-            }
-            return@LaunchedEffect
-        }
-
-        if (activeEngine == OcrEngineOption.ANDROID_SYSTEM) {
-            isRecognizing = false
-            blocks = emptyList()
-            statusLabel = "当前图片来源不支持系统无障碍直取，请切换在线或离线引擎"
+            blocks = pluginBlocks.orEmpty()
+            listMode = blocks.isNotEmpty()
+            statusLabel = "CopyEVO 插件 · ${blocks.size} 段"
             return@LaunchedEffect
         }
 
@@ -438,7 +538,6 @@ private fun ScreenOcrFullScreenOverlay(
             OcrEngineOption.BAIDU_ACCURATE -> "百度 OCR（高精度）识别中…"
             OcrEngineOption.XUNFEI_ONLINE -> "讯飞 OCR 在线识别中…"
             OcrEngineOption.COPY_EVO_PLUGIN -> "识别中…"
-            OcrEngineOption.ANDROID_SYSTEM -> "识别中…"
         }
         val res = runCatching {
             when (activeEngine) {
@@ -446,16 +545,7 @@ private fun ScreenOcrFullScreenOverlay(
                 OcrEngineOption.BAIDU_GENERAL -> OnlineOcrEngines.recognizeBaidu(bmp, ocrConfig, highPrecision = false)
                 OcrEngineOption.BAIDU_ACCURATE -> OnlineOcrEngines.recognizeBaidu(bmp, ocrConfig, highPrecision = true)
                 OcrEngineOption.XUNFEI_ONLINE -> OnlineOcrEngines.recognizeXunfei(bmp, ocrConfig)
-                OcrEngineOption.COPY_EVO_PLUGIN,
-                OcrEngineOption.ANDROID_SYSTEM, -> {
-                    val fallback = firstImageCapableEngine(ocrConfig)
-                    when (fallback) {
-                        OcrEngineOption.PADDLE_OFFLINE -> CopyEvoOcrEngine.recognize(context, bmp, ocrConfig)
-                        OcrEngineOption.BAIDU_ACCURATE -> OnlineOcrEngines.recognizeBaidu(bmp, ocrConfig, highPrecision = true)
-                        OcrEngineOption.XUNFEI_ONLINE -> OnlineOcrEngines.recognizeXunfei(bmp, ocrConfig)
-                        else -> OnlineOcrEngines.recognizeBaidu(bmp, ocrConfig, highPrecision = false)
-                    }
-                }
+                OcrEngineOption.COPY_EVO_PLUGIN -> error("CopyEVO 插件不接收图片")
             }
         }
         ensureActive()
@@ -493,9 +583,8 @@ private fun ScreenOcrFullScreenOverlay(
         }
     }
 
-    // The original screen belongs to another window. Only our list or gallery image can be recorded.
     val showList = if (currentBitmap == null) blocks.isNotEmpty() else listMode
-    val hasScene = showList || (isFromGallery && currentBitmap != null)
+    val hasScene = showList || currentBitmap != null
     var headerHeightPx by remember { mutableIntStateOf(0) }
     var dockHeightPx by remember { mutableIntStateOf(0) }
     val miuixPrimary = MiuixTheme.colorScheme.primary
@@ -510,7 +599,7 @@ private fun ScreenOcrFullScreenOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(if (isFromGallery) Color.Black else Color.Transparent),
+                .background(if (currentBitmap != null) Color.Black else Color.Transparent),
         ) {
             val bmp = currentBitmap
             if (bmp == null && blocks.isEmpty()) {
@@ -526,13 +615,21 @@ private fun ScreenOcrFullScreenOverlay(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = stringResource(if (isFromGallery) R.string.tools_image_ocr else R.string.window_ocr_title),
+                            text = stringResource(if (isFromGallery) R.string.tools_image_ocr else R.string.screen_ocr_title),
                             style = MiuixTheme.textStyles.title4,
                             fontWeight = FontWeight.SemiBold,
                         )
+                        val activeCaptureMode = ocrConfig.effectiveCaptureMode
+                        val needsAccessibility = !isFromGallery && activeCaptureMode == OcrCaptureMode.ACCESSIBILITY && !isAccessibilityReady
                         Text(
-                            text = initialErrorHint
-                                ?: "开启无障碍服务后，从侧边轮盘或通知栏磁贴触发即可透明覆盖在当前屏幕上框选文字，并直接展开分词、复制、搜索与翻译。",
+                            text = initialErrorHint ?: stringResource(
+                                when {
+                                    needsAccessibility -> R.string.window_ocr_accessibility_disabled
+                                    activeCaptureMode == OcrCaptureMode.ACCESSIBILITY -> R.string.window_ocr_accessibility_hint
+                                    activeCaptureMode == OcrCaptureMode.ROOT -> R.string.window_ocr_root_hint
+                                    else -> R.string.window_ocr_consent
+                                },
+                            ),
                             style = MiuixTheme.textStyles.body2,
                             color = miuixSummary,
                         )
@@ -546,25 +643,39 @@ private fun ScreenOcrFullScreenOverlay(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                if (!isFromGallery) {
-                                    TextButton(
-                                        text = stringResource(R.string.window_ocr_accessibility),
-                                        onClick = onOpenAccessibility,
-                                        textStyle = style,
-                                        insideMargin = margin,
-                                        minHeight = 48.dp,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
+                                val canCapture = !isFromGallery && (ocrConfig.engine.canRecognizeBitmap() || CopyEvoOcrEngine.isLocalEnginePackaged())
                                 TextButton(
                                     text = stringResource(R.string.window_ocr_pick),
                                     onClick = onPickImage,
-                                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                                    colors = if (canCapture) ButtonDefaults.textButtonColors() else ButtonDefaults.textButtonColorsPrimary(),
                                     textStyle = style,
                                     insideMargin = margin,
                                     minHeight = 48.dp,
                                     modifier = Modifier.weight(1f),
                                 )
+                                if (canCapture) {
+                                    if (needsAccessibility) {
+                                        TextButton(
+                                            text = stringResource(R.string.window_ocr_open_accessibility),
+                                            onClick = onOpenAccessibility,
+                                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                                            textStyle = style,
+                                            insideMargin = margin,
+                                            minHeight = 48.dp,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    } else {
+                                        TextButton(
+                                            text = stringResource(R.string.window_ocr_capture),
+                                            onClick = onCapture,
+                                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                                            textStyle = style,
+                                            insideMargin = margin,
+                                            minHeight = 48.dp,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
                             }
                         }
                         TextButton(
@@ -649,31 +760,15 @@ private fun ScreenOcrFullScreenOverlay(
                     val density = LocalDensity.current
                     val containerW = with(density) { maxWidth.toPx() }
                     val containerH = with(density) { maxHeight.toPx() }
-                    val scaleX: Float
-                    val scaleY: Float
-                    val offsetX: Float
-                    val offsetY: Float
-                    if (isFromGallery) {
-                        val s = min(containerW / bmp.width.toFloat(), containerH / bmp.height.toFloat())
-                        scaleX = s
-                        scaleY = s
-                        offsetX = (containerW - bmp.width * s) / 2f
-                        offsetY = (containerH - bmp.height * s) / 2f
-                    } else {
-                        scaleX = containerW / bmp.width.toFloat()
-                        scaleY = containerH / bmp.height.toFloat()
-                        offsetX = 0f
-                        offsetY = 0f
-                    }
-
-                    val imageBitmap = remember(bmp, isFromGallery) {
-                        if (isFromGallery) bmp.asImageBitmap() else null
-                    }
+                    val scale = min(containerW / bmp.width, containerH / bmp.height)
+                    val offsetX = (containerW - bmp.width * scale) / 2f
+                    val offsetY = (containerH - bmp.height * scale) / 2f
+                    val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
 
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(blocks, offsetX, offsetY, scaleX, scaleY) {
+                            .pointerInput(blocks, offsetX, offsetY, scale) {
                                 detectDragGestures(
                                     onDragStart = { start ->
                                         marqueeStart = start
@@ -700,10 +795,10 @@ private fun ScreenOcrFullScreenOverlay(
                                             if (mr - ml < 18f && mb - mt < 18f) return@detectDragGestures
 
                                             val matched = blocks.mapIndexedNotNull { idx, block ->
-                                                val bl = offsetX + block.rect.left * scaleX
-                                                val bt = offsetY + block.rect.top * scaleY
-                                                val br = offsetX + block.rect.right * scaleX
-                                                val bb = offsetY + block.rect.bottom * scaleY
+                                                val bl = offsetX + block.rect.left * scale
+                                                val bt = offsetY + block.rect.top * scale
+                                                val br = offsetX + block.rect.right * scale
+                                                val bb = offsetY + block.rect.bottom * scale
                                                 val intersects = br >= ml && bl <= mr && bb >= mt && bt <= mb
                                                 if (intersects) idx to block else null
                                             }.sortedWith(compareBy({ it.second.rect.top / 24 }, { it.second.rect.left }))
@@ -720,18 +815,13 @@ private fun ScreenOcrFullScreenOverlay(
                                 )
                             },
                     ) {
-                        if (isFromGallery && imageBitmap != null) {
-                            Image(
-                                bitmap = imageBitmap,
-                                contentDescription = "相册识别画面",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .then(recordScene),
-                            )
-                        }
+                        Image(
+                            bitmap = imageBitmap,
+                            contentDescription = if (isFromGallery) "相册识别画面" else stringResource(R.string.window_ocr_frame),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().then(recordScene),
+                        )
 
-                        // Feather-light dim veil so highlight frames pop right on the live app
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -748,17 +838,17 @@ private fun ScreenOcrFullScreenOverlay(
                         blocks.forEachIndexed { idx, block ->
                             val orderPos = selectedIndices.indexOf(idx)
                             val active = orderPos >= 0
-                            val bl = offsetX + block.rect.left * scaleX
-                            val bt = offsetY + block.rect.top * scaleY
-                            val br = offsetX + block.rect.right * scaleX
-                            val bb = offsetY + block.rect.bottom * scaleY
+                            val bl = offsetX + block.rect.left * scale
+                            val bt = offsetY + block.rect.top * scale
+                            val br = offsetX + block.rect.right * scale
+                            val bb = offsetY + block.rect.bottom * scale
                             val previewInBox = marqueeL != null && marqueeT != null && marqueeR != null && marqueeB != null &&
                                 br >= marqueeL && bl <= marqueeR && bb >= marqueeT && bt <= marqueeB
 
                             val bx = bl.roundToInt()
                             val by = bt.roundToInt()
-                            val bw = with(density) { ((block.rect.width() * scaleX).coerceAtLeast(18f)).toDp() }
-                            val bh = with(density) { ((block.rect.height() * scaleY).coerceAtLeast(16f)).toDp() }
+                            val bw = with(density) { (block.rect.width() * scale).coerceAtLeast(18f).toDp() }
+                            val bh = with(density) { (block.rect.height() * scale).coerceAtLeast(16f).toDp() }
 
                             Box(
                                 modifier = Modifier
@@ -860,20 +950,8 @@ private fun ScreenOcrFullScreenOverlay(
                         cornerRadius = 24.dp,
                         outSidePadding = PaddingValues(0.dp),
                     ) {
-                        val cycleEngines = remember(isFromGallery, bmp, initialSystemBlocks) {
-                            buildList {
-                                if (bmp != null && CopyEvoOcrEngine.isLocalEnginePackaged()) {
-                                    add(OcrEngineOption.PADDLE_OFFLINE)
-                                }
-                                if (bmp != null) {
-                                    add(OcrEngineOption.BAIDU_GENERAL)
-                                    add(OcrEngineOption.BAIDU_ACCURATE)
-                                    add(OcrEngineOption.XUNFEI_ONLINE)
-                                }
-                                if (!isFromGallery && initialSystemBlocks.isNotEmpty()) {
-                                    add(OcrEngineOption.ANDROID_SYSTEM)
-                                }
-                            }
+                        val cycleEngines = remember(bmp != null, offlineOnly) {
+                            if (bmp == null || offlineOnly) emptyList() else OcrEngineOption.entries.filter { it.canRecognizeBitmap() }
                         }
                         Row(
                             modifier = Modifier.padding(start = 12.dp, end = 4.dp),
@@ -896,7 +974,7 @@ private fun ScreenOcrFullScreenOverlay(
                                     colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = miuixPrimary),
                                     onClick = {
                                         val cur = cycleEngines.indexOf(activeEngine)
-                                        activeEngine = cycleEngines[(cur + 1) % cycleEngines.size]
+                                        selectedEngine = cycleEngines[(cur + 1) % cycleEngines.size]
                                     },
                                 )
                             }
@@ -1046,30 +1124,34 @@ private fun ScreenOcrFullScreenOverlay(
                                         modifier = Modifier.weight(1f).padding(start = 8.dp),
                                     )
                                     val allSelected = blocks.isNotEmpty() && selectedIndices.size == blocks.size
-                                    OcrTextAction(
+                                    OcrIconAction(
+                                        symbol = MiuixIcons.Symbol.SelectAll,
                                         label = stringResource(if (allSelected) R.string.window_clear_selection else R.string.window_select_all),
                                         active = allSelected,
                                     ) {
                                         selectedIndices.clear()
                                         if (!allSelected) selectedIndices.addAll(blocks.indices)
                                     }
-                                    OcrTextAction(stringResource(R.string.window_collapse)) { panelExpanded = false }
+                                    OcrIconAction(
+                                        symbol = MiuixIcons.Symbol.Down,
+                                        label = stringResource(R.string.window_collapse),
+                                    ) { panelExpanded = false }
                                 }
                                 HorizontalDivider(color = MiuixTheme.colorScheme.dividerLine)
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    OcrTextAction(stringResource(R.string.window_copy), Modifier.weight(1f)) {
+                                    OcrIconAction(MiuixIcons.Symbol.Copy, stringResource(R.string.window_copy), Modifier.weight(1f)) {
                                         if (activeActionText.isNotBlank()) onCopy(activeActionText)
                                     }
-                                    OcrTextAction(stringResource(R.string.window_segment), Modifier.weight(1f), showInlineJieba) {
+                                    OcrIconAction(MiuixIcons.Symbol.Cut, stringResource(R.string.window_segment), Modifier.weight(1f), showInlineJieba) {
                                         showInlineJieba = !showInlineJieba
                                     }
-                                    OcrTextAction(stringResource(R.string.window_search), Modifier.weight(1f), showEngineRow) {
+                                    OcrIconAction(MiuixIcons.Symbol.Search, stringResource(R.string.window_search), Modifier.weight(1f), showEngineRow) {
                                         showEngineRow = !showEngineRow
                                     }
-                                    OcrTextAction(stringResource(R.string.window_translate), Modifier.weight(1f)) {
+                                    OcrIconAction(MiuixIcons.Symbol.Translate, stringResource(R.string.window_translate), Modifier.weight(1f)) {
                                         if (activeActionText.isNotBlank()) onTranslate(activeActionText)
                                     }
-                                    OcrTextAction(stringResource(R.string.window_share), Modifier.weight(1f)) {
+                                    OcrIconAction(MiuixIcons.Symbol.Share, stringResource(R.string.window_share), Modifier.weight(1f)) {
                                         if (activeActionText.isNotBlank()) onShare(activeActionText)
                                     }
                                 }
@@ -1154,23 +1236,26 @@ private fun OcrDockLayout(content: @Composable ColumnScope.(pinActions: Boolean)
 }
 
 @Composable
-private fun OcrTextAction(
+private fun OcrIconAction(
+    symbol: VariableSymbol,
     label: String,
     modifier: Modifier = Modifier,
     active: Boolean? = null,
     onClick: () -> Unit,
 ) {
-    TextButton(
-        text = label,
+    IconButton(
         onClick = onClick,
         modifier = if (active == null) modifier else modifier.semantics { selected = active },
         minWidth = 48.dp,
         minHeight = 48.dp,
-        insideMargin = PaddingValues(0.dp),
-        textStyle = if (active == true) MiuixTheme.textStyles.subtitle else MiuixTheme.textStyles.body2,
-        colors = if (active == true) ButtonDefaults.textButtonColorsPrimary()
-        else ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = MiuixTheme.colorScheme.onSurface),
-    )
+    ) {
+        EvoSymbolIcon(
+            symbol = symbol,
+            contentDescription = label,
+            tint = if (active == true) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+            size = EvoIcons.SizeNav,
+        )
+    }
 }
 
 private suspend fun loadBitmapFromUri(context: android.content.Context, uri: Uri): Bitmap? = withContext(Dispatchers.IO) {

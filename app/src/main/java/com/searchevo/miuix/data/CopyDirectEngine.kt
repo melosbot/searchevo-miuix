@@ -53,6 +53,8 @@ object CopyDirectEngine {
     private val attachedProse = Regex("""(?<=[A-Za-z0-9])\p{IsHan}""")
     private val placeholderRegex = Regex("""\$\{([^}]+)\}""")
 
+    internal fun withoutWebUrls(text: String): String = webUrlRegex.replace(text, " ")
+
     // Stop at the first usable link for the clipboard, but let app rules inspect all links.
     fun extractUrls(text: String): Sequence<String> = webUrlRegex.findAll(text).mapNotNull { match ->
         val token = match.value

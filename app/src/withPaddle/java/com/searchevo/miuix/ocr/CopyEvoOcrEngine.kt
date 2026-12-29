@@ -84,11 +84,6 @@ object CopyEvoOcrEngine {
         }
     }
 
-    fun setPendingScreenshot(bitmap: Bitmap) = OcrHandoff.setPendingScreenshot(bitmap)
-    fun consumePendingScreenshot(): Bitmap? = OcrHandoff.consumePendingScreenshot()
-    fun setPendingSystemBlocks(blocks: List<OcrTextBlock>) = OcrHandoff.setPendingSystemBlocks(blocks)
-    fun consumePendingSystemBlocks(): List<OcrTextBlock>? = OcrHandoff.consumePendingSystemBlocks()
-
     fun isLocalEnginePackaged(): Boolean = true
 
     fun hasImportedModel(context: Context, profile: OcrModelProfileOption): Boolean {

@@ -1,6 +1,5 @@
 package com.searchevo.miuix.ocr
 
-import android.graphics.Bitmap
 import android.graphics.Rect
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -61,35 +60,3 @@ data class OcrRecognitionOutput(
     val totalMs: Long,
     val backendLabel: String,
 )
-
-/**
- * Shared in-memory screenshot and pre-extracted block handoff used across
- * all build flavors (noModel / tiny / full) without pulling native OCR deps.
- */
-object OcrHandoff {
-    @Volatile
-    private var pendingBitmap: Bitmap? = null
-
-    @Volatile
-    private var pendingSystemBlocks: List<OcrTextBlock>? = null
-
-    fun setPendingScreenshot(bitmap: Bitmap) {
-        pendingBitmap = bitmap
-    }
-
-    fun consumePendingScreenshot(): Bitmap? {
-        val bmp = pendingBitmap
-        pendingBitmap = null
-        return bmp
-    }
-
-    fun setPendingSystemBlocks(blocks: List<OcrTextBlock>) {
-        pendingSystemBlocks = blocks
-    }
-
-    fun consumePendingSystemBlocks(): List<OcrTextBlock>? {
-        val out = pendingSystemBlocks
-        pendingSystemBlocks = null
-        return out
-    }
-}

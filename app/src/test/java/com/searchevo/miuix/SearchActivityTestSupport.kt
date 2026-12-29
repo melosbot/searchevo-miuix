@@ -19,16 +19,20 @@ import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import java.util.concurrent.TimeUnit
 
-internal fun withSearchActivity(screen: Class<out ComponentActivity>, check: ComponentActivity.() -> Unit) {
-    // Robolectric resets frame callbacks between tests. Bind each window to the current
-    // choreographer instead of reusing a UI dispatcher with a pending callback from a prior test.
-    val controller = Robolectric.buildActivity(screen).create(Bundle())
-    val activity = controller.get()
-    val content = activity.findViewById<ViewGroup>(android.R.id.content)
+// Robolectric resets frame callbacks between tests. Bind each window to the current
+// choreographer instead of reusing a UI dispatcher with a pending callback from a prior test.
+internal fun ComponentActivity.bindTestWindowClock() {
+    val content = findViewById<ViewGroup>(android.R.id.content)
     content.compositionContext = content.createLifecycleAwareWindowRecomposer(
         Dispatchers.Main + AndroidUiFrameClock(Choreographer.getInstance()),
-        lifecycle = activity.lifecycle,
+        lifecycle = lifecycle,
     )
+}
+
+internal fun withSearchActivity(screen: Class<out ComponentActivity>, check: ComponentActivity.() -> Unit) {
+    val controller = Robolectric.buildActivity(screen).create(Bundle())
+    val activity = controller.get()
+    activity.bindTestWindowClock()
     controller.start().resume().visible().windowFocusChanged(true)
     try {
         activity.check()

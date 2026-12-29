@@ -300,9 +300,13 @@ fun SearchEvoRoot(
                         }
                     },
                     onDialPhone = { phone ->
-                        val matched = searchState.contacts.firstOrNull { it.phone == phone || phone in it.extraPhones }
-                        if (matched != null) viewModel.recordContactUse(matched.id)
-                        viewModel.repository.dialPhone(phone)
+                        if (viewModel.repository.dialPhone(phone)) {
+                            val matched = searchState.contacts.firstOrNull { it.phone == phone || phone in it.extraPhones }
+                            if (matched != null) viewModel.recordContactUse(matched.id)
+                        } else showNotice(context.getString(R.string.dial_unavailable))
+                    },
+                    onComposeSms = { phone ->
+                        if (!viewModel.repository.composeSms(phone)) showNotice(context.getString(R.string.sms_unavailable))
                     },
                     onOpenContactCard = { id ->
                         viewModel.recordContactUse(id)
@@ -351,6 +355,7 @@ fun SearchEvoRoot(
 
                 1 -> ShortcutsScreen(
                     settings = settings,
+                    apps = searchState.allAppsIncludingHidden,
                     isScanningShortcuts = searchState.isScanningShortcuts,
                     topPadding = innerPadding.calculateTopPadding(),
                     bottomPadding = innerPadding.calculateBottomPadding(),

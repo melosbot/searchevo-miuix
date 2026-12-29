@@ -3,12 +3,9 @@ package com.searchevo.miuix
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
-import com.searchevo.miuix.ocr.OcrHandoff
-import com.searchevo.miuix.ocr.OcrTextBlock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -32,9 +29,7 @@ class GalleryOcrTest {
     private val pick = Intent(ScreenOcrActivity.ACTION_PICK_IMAGE)
 
     @Test
-    fun `gallery opens the image picker directly and cancel finishes without consuming screen capture`() {
-        val pending = listOf(OcrTextBlock(Rect(), "screen", 1f))
-        OcrHandoff.setPendingSystemBlocks(pending)
+    fun `gallery opens only the image picker and cancel finishes without requesting screen capture`() {
         val controller = Robolectric.buildActivity(ScreenOcrActivity::class.java, pick).create().start()
         val activity = controller.get()
         val shadow = shadowOf(activity)
@@ -42,7 +37,7 @@ class GalleryOcrTest {
         assertNotNull(request)
         assertEquals(MediaStore.ACTION_PICK_IMAGES, request.intent.action)
         assertEquals("image/*", request.intent.type)
-        assertEquals(pending, OcrHandoff.consumePendingSystemBlocks())
+        assertNull(shadow.nextStartedActivityForResult)
         assertFalse(activity.isFinishing)
         shadow.receiveResult(request.intent, Activity.RESULT_CANCELED, null)
         assertTrue(activity.isFinishing)

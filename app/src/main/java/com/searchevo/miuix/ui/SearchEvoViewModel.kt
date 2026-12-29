@@ -14,6 +14,7 @@ import com.searchevo.miuix.data.BackupImportSummary
 import com.searchevo.miuix.data.BackupManager
 import com.searchevo.miuix.data.BrowserEntry
 import com.searchevo.miuix.data.BrowserSyncResult
+import com.searchevo.miuix.data.ClipboardPhone
 import com.searchevo.miuix.data.ContactItem
 import com.searchevo.miuix.data.CopyDirectMatch
 import com.searchevo.miuix.data.EdgeConfig
@@ -37,6 +38,7 @@ import com.searchevo.miuix.data.ThemeModeOption
 import com.searchevo.miuix.data.UserSettings
 import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.isShellShortcut
+import com.searchevo.miuix.data.singleClipboardPhone
 import com.searchevo.miuix.data.sortEnginesByPriority
 import com.searchevo.miuix.data.sortShortcutsByPriority
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +67,7 @@ data class ClipboardHint(
     val text: String,
     val url: String?,
     val directMatch: CopyDirectMatch? = null,
+    val phone: ClipboardPhone? = null,
 )
 
 data class SearchUiState(
@@ -143,8 +146,7 @@ class SearchEvoViewModel : ViewModel() {
     private val browserMetaFlow = combine(_allBrowserEntries, _isSyncingBrowser, _browserSyncNotice, ::BrowserMeta)
     private val shortcutScanMetaFlow = combine(_isScanningShortcuts, _shortcutScanNotice, ::ShortcutScanMeta)
 
-    // Keep the preview and URL together, without waiting for installed-app resolution.
-    // New text or a disabled hint cancels the previous app lookup.
+    // Publish the preview and URL first. New text or a disabled hint cancels both lookups.
     @OptIn(ExperimentalCoroutinesApi::class)
     private val clipboardMetaFlow = combine(
         _clipboardText,
@@ -158,8 +160,12 @@ class SearchEvoViewModel : ViewModel() {
             }
             val hint = ClipboardHint(text, text.firstClipboardUrl())
             emit(hint)
-            val match = withContext(Dispatchers.IO) { repository.resolveCopyDirect(text) }
-            if (match != null) emit(hint.copy(directMatch = match))
+            val resolved = withContext(Dispatchers.IO) {
+                val match = repository.resolveCopyDirect(text)
+                if (match != null) hint.copy(directMatch = match)
+                else hint.copy(phone = text.singleClipboardPhone())
+            }
+            if (resolved != hint) emit(resolved)
         }
         .onStart { emit(null) }
 
@@ -425,17 +431,6 @@ class SearchEvoViewModel : ViewModel() {
                 repository.refreshSinglePackage(packageName)
             }
             onResult?.invoke(ok, wasFrozen)
-        }
-    }
-
-    fun launchAppInFreeform(packageName: String, onResult: ((launched: Boolean) -> Unit)? = null) {
-        viewModelScope.launch {
-            val wasFrozen = repository.isAppFrozen(packageName)
-            val ok = repository.launchAppInFreeform(packageName)
-            if (wasFrozen && ok) {
-                repository.refreshSinglePackage(packageName)
-            }
-            onResult?.invoke(ok)
         }
     }
 

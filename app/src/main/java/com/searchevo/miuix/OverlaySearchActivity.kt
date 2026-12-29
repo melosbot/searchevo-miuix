@@ -6,19 +6,20 @@ import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,7 +36,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -76,7 +78,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
@@ -112,7 +119,7 @@ import com.searchevo.miuix.ui.SearchUiState
 import com.searchevo.miuix.ui.components.AppIconView
 import com.searchevo.miuix.ui.components.ShortcutIconView
 import com.searchevo.miuix.ui.components.BrowserEntryResultRow
-import com.searchevo.miuix.ui.components.ClipboardHintActions
+import com.searchevo.miuix.ui.components.ClipboardHintContent
 import com.searchevo.miuix.ui.components.ContactResultRow
 import com.searchevo.miuix.ui.components.EngineItemChip
 import com.searchevo.miuix.ui.components.EngineTagHintsRow
@@ -130,13 +137,11 @@ import com.searchevo.miuix.ui.theme.SearchEvoTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SnackbarHost
 import top.yukonga.miuix.kmp.basic.SnackbarHostState
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassCard
 import top.yukonga.miuix.kmp.glass.GlassFloatingToolbar
@@ -150,7 +155,6 @@ import top.yukonga.miuix.kmp.icon.symbol.Copy
 import top.yukonga.miuix.kmp.icon.symbol.FreezePanes
 import top.yukonga.miuix.kmp.icon.symbol.Link
 import top.yukonga.miuix.kmp.icon.symbol.OpenWithOtherApp
-import top.yukonga.miuix.kmp.icon.symbol.Paste
 import top.yukonga.miuix.kmp.icon.symbol.Scan
 import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -161,7 +165,9 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 class OverlaySearchActivity : ComponentActivity() {
 
     private val viewModel: SearchEvoViewModel by viewModels()
-    private val backdropBitmapState = mutableStateOf<Bitmap?>(null)
+    private val panelVisibility = MutableTransitionState(false)
+    internal var backdropBitmap by mutableStateOf<Bitmap?>(null)
+        private set
     private val clipboardTrampolineTemplate = mutableStateOf<String?>(null)
     private var clipboardTrampolineName: String = ""
     private val clipboardDispatched = AtomicBoolean(false)
@@ -185,12 +191,15 @@ class OverlaySearchActivity : ComponentActivity() {
             clipboardTrampolineTemplate.value = tpl
             clipboardTrampolineName = intent?.getStringExtra(EXTRA_CLIPBOARD_SEARCH_NAME)?.trim().orEmpty().ifBlank { "搜索" }
             clipboardDispatched.set(false)
-            backdropBitmapState.value = null
+            backdropBitmap = null
             window.setSoftInputMode(flags or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         } else {
             clipboardTrampolineTemplate.value = null
             clipboardDispatched.set(false)
-            backdropBitmapState.value = HyperGlassHelper.consumePendingOverlayScreenshot()
+            // A second invocation can reverse an unfinished dismissal in this singleInstance window.
+            val reopening = !panelVisibility.targetState && !panelVisibility.isIdle
+            backdropBitmap = HyperGlassHelper.consumePendingOverlayScreenshot() ?: backdropBitmap.takeIf { reopening }
+            panelVisibility.targetState = true
             window.setSoftInputMode(flags or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         }
     }
@@ -249,7 +258,7 @@ class OverlaySearchActivity : ComponentActivity() {
 
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val state by viewModel.searchState.collectAsStateWithLifecycle()
-            val bgBitmap = backdropBitmapState.value.takeIf { settings.enableGlassBlur }
+            val bgBitmap = backdropBitmap.takeIf { settings.enableGlassBlur }
 
             SearchEvoTheme(themeMode = settings.themeMode) {
                 val prioritizedEngines = remember(
@@ -270,6 +279,10 @@ class OverlaySearchActivity : ComponentActivity() {
                 val menu = remember { SearchAppMenuState() }
                 val notices = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
+                fun dialPhone(number: String) {
+                    if (viewModel.repository.dialPhone(number)) finish()
+                    else scope.launch { notices.showSnackbar(getString(R.string.dial_unavailable)) }
+                }
                 OverlayQuickSearchPanel(
                     state = state,
                     notices = notices,
@@ -376,10 +389,14 @@ class OverlaySearchActivity : ComponentActivity() {
                     },
                     onOpenSystemSetting = { finishOnOpen(viewModel.openSystemSetting(it), "此设备不支持此设置入口") },
                     onOpenLocalFile = { finishOnOpen(viewModel.openLocalFile(it), "无法打开文件") },
+                    onDialPhone = ::dialPhone,
+                    onComposeSms = { phone ->
+                        if (viewModel.repository.composeSms(phone)) finish()
+                        else scope.launch { notices.showSnackbar(getString(R.string.sms_unavailable)) }
+                    },
                     onDialContact = { c ->
                         viewModel.recordContactUse(c.id)
-                        viewModel.repository.dialPhone(c.phone)
-                        finish()
+                        dialPhone(c.phone)
                     },
                     onCopyContact = { c ->
                         viewModel.recordContactUse(c.id)
@@ -402,9 +419,8 @@ class OverlaySearchActivity : ComponentActivity() {
                         )
                         finish()
                     },
-                    onDismiss = {
-                        finish()
-                    },
+                    visibility = panelVisibility,
+                    onDismissFinished = ::finish,
                 )
             }
         }
@@ -415,24 +431,19 @@ class OverlaySearchActivity : ComponentActivity() {
     }
 
     override fun finish() {
-        backdropBitmapState.value = null
+        // Android can still draw the finishing window. Don't recompose it with opaque surfaces.
         super.finish()
         disableOverlayWindowTransition()
     }
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) {
-            backdropBitmapState.value = null
-            if (!isFinishing) {
-                finish()
-            }
-        }
+        if (!isChangingConfigurations && !isFinishing) finish()
     }
 
     override fun onDestroy() {
-        backdropBitmapState.value = null
         super.onDestroy()
+        backdropBitmap = null
     }
 }
 
@@ -459,17 +470,45 @@ private fun OverlayQuickSearchPanel(
     onSearchEngine: (SearchEngine, String) -> Unit,
     onOpenSystemSetting: (SystemSettingItem) -> Unit,
     onOpenLocalFile: (LocalFileItem) -> Unit,
+    onDialPhone: (String) -> Unit,
+    onComposeSms: (String) -> Unit,
     onDialContact: (ContactItem) -> Unit,
     onCopyContact: (ContactItem) -> Unit,
     onCopy: (String, String) -> Unit,
     onOpenQr: () -> Unit,
     onOpenJieba: (String) -> Unit,
-    onDismiss: () -> Unit,
+    visibility: MutableTransitionState<Boolean>,
+    onDismissFinished: () -> Unit,
 ) {
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val windowInfo = LocalWindowInfo.current
-    var visible by remember { mutableStateOf(false) }
+    val showing = visibility.targetState
+    val onDismiss = { visibility.targetState = false }
+    BackHandler(enabled = menu.selected == null, onBack = onDismiss)
+
+    // Keep the glass scene, scrim and results mounted until the same transition settles.
+    val motion = rememberTransition(visibility, label = "quickSearch")
+    val opacity by motion.animateFloat(
+        transitionSpec = { if (targetState) GlassMotion.fadeIn() else GlassMotion.fadeOut() },
+        label = "quickSearchOpacity",
+    ) { if (it) 1f else 0f }
+    val offset by motion.animateFloat(
+        transitionSpec = { if (targetState) GlassMotion.popupEnter() else GlassMotion.popupExit() },
+        label = "quickSearchOffset",
+    ) { if (it) 0f else 0.2f }
+    if (!showing && visibility.isIdle) {
+        LaunchedEffect(visibility) {
+            if (!visibility.targetState) onDismissFinished()
+        }
+    }
+
+    // Don't let the panel follow the keyboard all the way down as it retracts.
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val keyboardInsets = remember(showing, ime, density) {
+        if (showing) ime else WindowInsets(bottom = ime.getBottom(density))
+    }
     var webSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
     val isDark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
     val enabledEngines = remember(engines) { engines.filter { it.enabled } }
@@ -477,12 +516,15 @@ private fun OverlayQuickSearchPanel(
     val tagHints = remember(state.query, engines) { EngineTags.suggest(state.query, engines) }
 
     val onLongPressApp = menu::open
-    LaunchedEffect(Unit) { visible = true }
-    // Wait for the field inside AnimatedVisibility, and never steal focus back from the sheet.
-    LaunchedEffect(windowInfo.isWindowFocused, visible) {
-        if (!visible || !windowInfo.isWindowFocused) return@LaunchedEffect
+    // Wait for the field to be placed, and never steal focus back from the sheet.
+    LaunchedEffect(showing, windowInfo.isWindowFocused) {
+        if (!windowInfo.isWindowFocused) return@LaunchedEffect
+        if (!showing) {
+            keyboardController?.hide()
+            return@LaunchedEffect
+        }
         androidx.compose.runtime.withFrameNanos { }
-        if (menu.selected == null && focusRequester.requestFocus()) keyboardController?.show()
+        if (visibility.targetState && menu.selected == null && focusRequester.requestFocus()) keyboardController?.show()
     }
 
     LaunchedEffect(state.query, taggedEngine, state.isUrlQuery, suggestionSource) {
@@ -563,8 +605,24 @@ private fun OverlayQuickSearchPanel(
 
     FloatingOverlayScene(enabled = bgBitmap != null) { backdrop ->
         OverlayPanelHost(
-            modifier = Modifier.fillMaxSize(),
-            menuActive = menu.selected != null,
+            modifier = Modifier.fillMaxSize()
+                .graphicsLayer { alpha = opacity }
+                .onPreviewKeyEvent {
+                    when {
+                        !visibility.targetState -> true
+                        it.key == Key.Escape && menu.selected == null -> { onDismiss(); true }
+                        else -> false
+                    }
+                }
+                .pointerInput(visibility) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (!visibility.targetState) event.changes.forEach { it.consume() }
+                        }
+                    }
+                },
+            menuActive = menu.selected != null || !showing,
             recordPanel = backdrop != null,
             notices = notices,
             menu = { page -> appMenu(page, onLaunchShortcut) },
@@ -600,17 +658,11 @@ private fun OverlayQuickSearchPanel(
                     .pointerInput(onDismiss) { detectTapGestures { onDismiss() } }
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .imePadding()
+                    .windowInsetsPadding(keyboardInsets)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                AnimatedVisibility(
-                    visible = visible,
-                    enter = slideInVertically(
-                        initialOffsetY = { it / 5 },
-                        animationSpec = GlassMotion.popupEnter(),
-                    ) + fadeIn(GlassMotion.fadeIn()),
-                ) {
+                Box(Modifier.graphicsLayer { translationY = size.height * offset }) {
                     Column(
                         modifier = Modifier.widthIn(max = 620.dp).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1019,19 +1071,9 @@ private fun OverlayQuickSearchPanel(
                                                                     .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
                                                                 verticalAlignment = Alignment.CenterVertically,
                                                             ) {
-                                                                EvoSymbolIcon(MiuixIcons.Symbol.Paste, contentDescription = null, tint = fgSecondary, size = EvoIcons.SizeInline)
-                                                                Spacer(Modifier.width(8.dp))
-                                                                Text(
-                                                                    text = idleClip.text,
-                                                                    style = MiuixTheme.textStyles.footnote1,
-                                                                    color = fgSecondary,
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis,
-                                                                    modifier = Modifier.weight(1f),
-                                                                )
-                                                                Spacer(Modifier.width(4.dp))
-                                                                ClipboardHintActions(
-                                                                    idleClip, onOpenUrl, onLaunchCopyDirect, onOpenJieba, iconTint = fgSecondary,
+                                                                ClipboardHintContent(
+                                                                    idleClip, onOpenUrl, onLaunchCopyDirect, onOpenJieba,
+                                                                    onDialPhone, onComposeSms, compact = true,
                                                                 )
                                                             }
                                                         }
@@ -1109,16 +1151,23 @@ private fun OverlayQuickSearchPanel(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 52.dp)
-                                    .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                EvoSymbolIcon(
-                                    MiuixIcons.Symbol.Search,
-                                    contentDescription = null,
-                                    tint = fgPrimary.copy(alpha = 0.85f),
-                                    size = 20.dp,
-                                )
-                                Spacer(Modifier.width(11.dp))
+                                val canSearch = queryField.text.isNotBlank()
+                                IconButton(
+                                    onClick = {
+                                        if (canSearch) submitQuery()
+                                        else if (focusRequester.requestFocus()) keyboardController?.show()
+                                    },
+                                ) {
+                                    EvoSymbolIcon(
+                                        symbol = MiuixIcons.Symbol.Search,
+                                        contentDescription = stringResource(R.string.nav_search),
+                                        tint = if (canSearch) fgAccent else fgPrimary,
+                                    )
+                                }
+                                Spacer(Modifier.width(4.dp))
 
                                 Box(
                                     modifier = Modifier.weight(1f),
@@ -1135,6 +1184,7 @@ private fun OverlayQuickSearchPanel(
                                     }
                                     BasicTextField(
                                         state = queryField,
+                                        readOnly = !showing,
                                         lineLimits = TextFieldLineLimits.SingleLine,
                                         textStyle = MiuixTheme.textStyles.body1.copy(
                                             color = fgPrimary,
@@ -1151,7 +1201,7 @@ private fun OverlayQuickSearchPanel(
 
                                 if (queryField.text.isNotEmpty()) {
                                     IconButton(onClick = { onQueryChange("") }) {
-                                        EvoSymbolIcon(MiuixIcons.Symbol.Clear, contentDescription = "清除", tint = fgSecondary, size = EvoIcons.SizeRow)
+                                        EvoSymbolIcon(MiuixIcons.Symbol.Clear, stringResource(R.string.editor_clear), tint = fgSecondary, size = EvoIcons.SizeRow)
                                     }
                                 }
 
@@ -1163,15 +1213,6 @@ private fun OverlayQuickSearchPanel(
                                         size = 20.dp,
                                     )
                                 }
-
-                                TextButton(
-                                    text = if (queryField.text.isBlank()) "取消" else "搜索",
-                                    onClick = { if (queryField.text.isNotBlank()) submitQuery() else onDismiss() },
-                                    minHeight = 40.dp,
-                                    minWidth = 48.dp,
-                                    insideMargin = PaddingValues(horizontal = 8.dp),
-                                    colors = ButtonDefaults.textButtonColors(color = Color.Transparent, textColor = fgAccent),
-                                )
                             }
                         }
                     }

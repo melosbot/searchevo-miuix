@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -23,11 +22,8 @@ import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.content.ContextCompat
 import com.searchevo.miuix.OverlaySearchActivity
 import com.searchevo.miuix.ScreenContentActivity
-import com.searchevo.miuix.ScreenOcrActivity
 import com.searchevo.miuix.SearchEvoApp
 import com.searchevo.miuix.data.toFloatingGlassStyle
-import com.searchevo.miuix.ocr.CopyEvoOcrEngine
-import com.searchevo.miuix.ocr.OcrTextBlock
 import com.searchevo.miuix.ui.HyperGlassHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,8 +35,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.coroutines.resume
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 
 class EvoAccessibilityService : AccessibilityService() {
@@ -73,14 +72,10 @@ class EvoAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun setRetrieveInteractiveWindowsFlag(enabled: Boolean) {
+    private fun disableWindowTracking() {
         runCatching {
             val info = serviceInfo ?: return
-            val updatedFlags = if (enabled) {
-                info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-            } else {
-                info.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS.inv()
-            }
+            val updatedFlags = info.flags and AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS.inv()
             if (info.flags != updatedFlags || info.eventTypes != 0 || info.notificationTimeout != 0L) {
                 info.flags = updatedFlags
                 info.eventTypes = 0
@@ -97,7 +92,7 @@ class EvoAccessibilityService : AccessibilityService() {
         captureExecutor = Executors.newSingleThreadExecutor()
 
         // Enforce zero background event wakeups and zero persistent interactive-window tracking
-        setRetrieveInteractiveWindowsFlag(false)
+        disableWindowTracking()
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -195,48 +190,11 @@ class EvoAccessibilityService : AccessibilityService() {
         runCatching { startActivity(intent) }
     }
 
-    /**
-     * Extracts screen text blocks WITH their exact screen-space bounding boxes via Android
-     * AccessibilityNodeInfo (used for zero-latency Android System Screen Recognition mode).
-     */
-    fun extractScreenTextBlocks(): List<OcrTextBlock> {
-        val blocks = ArrayList<OcrTextBlock>()
-        val seenKeys = HashSet<String>()
-        val activeWindows = runCatching { windows }.getOrNull().orEmpty()
-        var visitedAny = false
-        for (window in activeWindows) {
-            val root = runCatching { window.root }.getOrNull() ?: continue
-            val pkg = root.packageName?.toString().orEmpty()
-            if (pkg == packageName || pkg == "com.android.systemui") continue
-            visitedAny = true
-            traverseNodeWithBounds(root, blocks, seenKeys, 0)
-        }
-        if (!visitedAny) {
-            rootInActiveWindow?.let { root ->
-                if (root.packageName?.toString() != packageName) {
-                    traverseNodeWithBounds(root, blocks, seenKeys, 0)
-                }
-            }
-        }
-        return blocks.sortedWith(compareBy<OcrTextBlock> { it.rect.top / 24 }.thenBy { it.rect.left })
-    }
-
-    /**
-     * Silent screenshot via Android 11-17 AccessibilityService.takeScreenshot -> ScreenOcrActivity!
-     * Captures BOTH the screen bitmap AND Android Accessibility text bounds so the user can
-     * seamlessly use either PaddleOCR (PP-OCRv6) or Android System Screen Recognition.
-     */
-    fun captureScreenForOcr() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            setRetrieveInteractiveWindowsFlag(true)
-            val executor = captureExecutor ?: mainExecutor
-            mainHandler.postDelayed({
-                val systemBlocks = try {
-                    runCatching { extractScreenTextBlocks() }.getOrDefault(emptyList())
-                } finally {
-                    setRetrieveInteractiveWindowsFlag(false)
-                }
-                CopyEvoOcrEngine.setPendingSystemBlocks(systemBlocks)
+    suspend fun captureOcrFrame(): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val executor = captureExecutor ?: mainExecutor
+        return withTimeoutOrNull(3_000L) {
+            suspendCancellableCoroutine { cont ->
                 runCatching {
                     takeScreenshot(
                         Display.DEFAULT_DISPLAY,
@@ -252,42 +210,18 @@ class EvoAccessibilityService : AccessibilityService() {
                                     hardwareBitmap?.recycle()
                                     hwBuffer.close()
                                 }
-                                if (bitmap != null) {
-                                    CopyEvoOcrEngine.setPendingScreenshot(bitmap)
-                                }
-                                val intent = Intent(this@EvoAccessibilityService, ScreenOcrActivity::class.java).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                                }
-                                runCatching { startActivity(intent) }
+                                if (cont.isActive) cont.resume(bitmap) else bitmap?.recycle()
                             }
 
                             override fun onFailure(errorCode: Int) {
-                                val intent = Intent(this@EvoAccessibilityService, ScreenOcrActivity::class.java).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                                    putExtra(
-                                        ScreenOcrActivity.EXTRA_ERROR_HINT,
-                                        "无障碍截屏未授权 (code=$errorCode)：覆盖更新后请在系统无障碍设置中关闭再重新开启「搜索进化 MIUIX」即可启用静默截屏 OCR。",
-                                    )
-                                }
-                                runCatching { startActivity(intent) }
+                                if (cont.isActive) cont.resume(null)
                             }
                         },
                     )
-                }.onFailure { err ->
-                    val intent = Intent(this@EvoAccessibilityService, ScreenOcrActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                        putExtra(ScreenOcrActivity.EXTRA_ERROR_HINT, "截屏失败：${err.message}")
-                    }
-                    runCatching { startActivity(intent) }
+                }.onFailure {
+                    if (cont.isActive) cont.resume(null)
                 }
-            }, 140L)
-        } else {
-            val systemBlocks = runCatching { extractScreenTextBlocks() }.getOrDefault(emptyList())
-            CopyEvoOcrEngine.setPendingSystemBlocks(systemBlocks)
-            val intent = Intent(this, ScreenOcrActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
-            runCatching { startActivity(intent) }
         }
     }
 
@@ -346,34 +280,6 @@ class EvoAccessibilityService : AccessibilityService() {
                 launchOnce(null)
             }
         }, delayMs)
-    }
-
-    private fun traverseNodeWithBounds(
-        node: AccessibilityNodeInfo?,
-        out: MutableList<OcrTextBlock>,
-        seen: MutableSet<String>,
-        depth: Int,
-    ) {
-        if (node == null || depth > 42 || out.size >= 180) return
-        val visible = runCatching { node.isVisibleToUser }.getOrDefault(true)
-        if (visible) {
-            val rawText = node.text?.toString()?.trim().takeUnless { it.isNullOrEmpty() }
-                ?: node.contentDescription?.toString()?.trim().takeUnless { it.isNullOrEmpty() }
-            if (!rawText.isNullOrEmpty()) {
-                val rect = Rect()
-                node.getBoundsInScreen(rect)
-                if (rect.width() >= 12 && rect.height() >= 12 && rect.left >= 0 && rect.top >= 0) {
-                    val key = "${rawText}_${rect.left / 8}_${rect.top / 8}"
-                    if (seen.add(key)) {
-                        out.add(OcrTextBlock(rect = rect, text = rawText, confidence = 1.0f))
-                    }
-                }
-            }
-        }
-        val count = node.childCount
-        for (i in 0 until count) {
-            traverseNodeWithBounds(node.getChild(i), out, seen, depth + 1)
-        }
     }
 
     private fun traverseNode(node: AccessibilityNodeInfo?, out: LinkedHashSet<String>, depth: Int) {

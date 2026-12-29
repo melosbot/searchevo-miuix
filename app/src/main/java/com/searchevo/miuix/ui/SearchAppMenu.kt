@@ -1,6 +1,7 @@
 package com.searchevo.miuix.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -22,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +44,7 @@ import com.searchevo.miuix.data.WheelSlotItem
 import com.searchevo.miuix.data.WheelSlotType
 import com.searchevo.miuix.data.semanticKey
 import com.searchevo.miuix.ui.components.panelScroll
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
@@ -116,6 +119,8 @@ internal fun SearchAppMenu(
     onExternalLaunch: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val activity = LocalActivity.current
+    val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val ime = WindowInsets.ime
     val density = LocalDensity.current
@@ -156,7 +161,8 @@ internal fun SearchAppMenu(
                 else onShowNotice(context.getString(R.string.app_details_unavailable, app.label))
             },
             MenuAction(R.string.app_open_freeform) {
-                viewModel.launchAppInFreeform(pkg) { launched ->
+                scope.launch {
+                    val launched = viewModel.repository.launchAppInFreeform(pkg, host = activity)
                     if (launched) onExternalLaunch() else onShowNotice(context.getString(R.string.app_open_failed, app.label))
                 }
             },

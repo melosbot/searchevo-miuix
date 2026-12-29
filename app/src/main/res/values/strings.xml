@@ -2,7 +2,14 @@
 <resources>
     <string name="app_name">搜索进化 MIUIX</string>
     <string name="screen_content_title">屏幕内容与分词</string>
-    <string name="screen_ocr_title">CopyEVO 离线 OCR</string>
+    <string name="screen_ocr_title">屏幕文字识别</string>
+    <string name="ocr_capturing">正在获取一帧屏幕画面</string>
+    <string name="settings_ocr_capture_mode">截屏方式</string>
+    <string name="ocr_accessibility_summary">通过无障碍单帧截屏，无需每次确认</string>
+    <string name="ocr_accessibility_disabled_summary">需开启无障碍服务，截屏免系统授权弹窗</string>
+    <string name="ocr_projection_summary">每次截屏需确认系统共享授权</string>
+    <string name="settings_ocr_root">Root 截屏</string>
+    <string name="settings_ocr_root_summary">授予 Root 后，手动识屏时截取一张全屏画面，仅在本机识别</string>
     <string name="title_home">搜索进化</string>
     <string name="title_shortcuts">引擎与捷径</string>
     <string name="title_tools">效率工具</string>
@@ -24,7 +31,7 @@
     <string name="tools_segment_text">文本分词</string>
     <string name="tools_full_screen">全屏</string>
     <string name="accessibility_service_label">搜索进化 MIUIX 无障碍辅助</string>
-    <string name="accessibility_service_description">用于一键提取当前屏幕文字进入 Jieba 分词搜索，以及提供无需额外通知的侧边/角落快捷呼出触发条。</string>
+    <string name="accessibility_service_description">用于按需读取屏幕文字、提供边缘手势和前台应用操作、为悬浮快搜获取玻璃背景，以及在选用无障碍截屏时获取单帧识字画面。</string>
     <string name="tile_search_label">快速搜索</string>
     <string name="tile_screen_label">屏幕取词</string>
     <string name="tile_translate_label">翻译(剪贴板)</string>
@@ -69,6 +76,7 @@
     <string name="app_usage_global">近 7 天约打开 %1$d 次</string>
     <string name="app_usage_local">从这里打开 %1$d 次</string>
     <string name="app_open_freeform">小窗打开</string>
+    <string name="foreground_freeform_failed">切换小窗失败，请检查系统小窗支持或 Root / Shizuku 授权</string>
     <string name="app_open_failed">无法启动「%1$s」</string>
     <string name="app_pin">置顶为常用</string>
     <string name="app_unpin">取消置顶</string>
@@ -93,6 +101,10 @@
     <string name="settings_search_custom_tabs_summary">优先使用浏览器自定义标签页打开</string>
     <string name="settings_search_clipboard_summary">无输入时自动识别剪贴板内容</string>
     <string name="clipboard_open_link">打开链接</string>
+    <string name="clipboard_dial">拨号</string>
+    <string name="clipboard_compose_sms">发短信</string>
+    <string name="dial_unavailable">无法打开拨号盘</string>
+    <string name="sms_unavailable">无法打开短信应用</string>
     <string name="open_url_failed">无法打开网址，请检查是否已安装浏览器</string>
     <string name="settings_search_calc_summary">输入算式直接计算，点击复制结果</string>
     <string name="settings_search_enter_first_summary">优先匹配标签与网址，否则启动首个应用</string>

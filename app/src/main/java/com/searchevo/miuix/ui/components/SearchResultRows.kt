@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -45,7 +46,9 @@ import top.yukonga.miuix.kmp.icon.symbol.Copy
 import top.yukonga.miuix.kmp.icon.symbol.Cut
 import top.yukonga.miuix.kmp.icon.symbol.File
 import top.yukonga.miuix.kmp.icon.symbol.Link
+import top.yukonga.miuix.kmp.icon.symbol.Messages
 import top.yukonga.miuix.kmp.icon.symbol.OpenWithOtherApp
+import top.yukonga.miuix.kmp.icon.symbol.Paste
 import top.yukonga.miuix.kmp.icon.symbol.Phone
 import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.squircle.squircleBackground
@@ -55,31 +58,67 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollHorizontal
 
 @Composable
-internal fun ClipboardHintActions(
+internal fun RowScope.ClipboardHintContent(
     hint: ClipboardHint,
     onOpenUrl: (String) -> Unit,
     onLaunchCopyDirect: (CopyDirectMatch) -> Unit,
     onOpenJieba: (String) -> Unit,
-    iconTint: Color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+    onDialPhone: (String) -> Unit,
+    onComposeSms: (String) -> Unit,
+    compact: Boolean = false,
 ) {
     val match = hint.directMatch
     val url = hint.url
+    val phone = hint.phone
+    val iconTint = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    if (phone != null && !phone.standalone) {
+        // Prioritize the actual destination over the badge and potentially truncated surrounding prose.
+        Column(Modifier.weight(1f)) {
+            Text(text = phone.number, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurface)
+            Text(
+                text = hint.text,
+                style = MiuixTheme.textStyles.footnote1,
+                color = iconTint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    } else {
+        if (compact) {
+            EvoSymbolIcon(MiuixIcons.Symbol.Paste, contentDescription = null, tint = iconTint, size = EvoIcons.SizeInline)
+        } else {
+            SymbolBadge(symbol = MiuixIcons.Symbol.Paste, size = 34.dp, iconSize = EvoIcons.SizeRow)
+        }
+        Spacer(Modifier.width(if (compact) 8.dp else 10.dp))
+        Text(
+            text = hint.text,
+            modifier = Modifier.weight(1f),
+            style = if (compact) MiuixTheme.textStyles.footnote1 else MiuixTheme.textStyles.body2,
+            color = if (compact) iconTint else MiuixTheme.colorScheme.onSurface,
+            maxLines = if (phone == null) 1 else Int.MAX_VALUE,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    Spacer(Modifier.width(if (compact) 4.dp else 8.dp))
+    val showSegment = if (phone == null) hint.text != url else !phone.standalone && url == null
     if (match != null) {
         ClipboardActionButton(match.appName) { onLaunchCopyDirect(match) }
-    } else if (hint.text != url) {
+    } else if (showSegment) {
         IconButton(onClick = { onOpenJieba(hint.text) }) {
             EvoSymbolIcon(MiuixIcons.Symbol.Cut, stringResource(R.string.tools_segment_text), tint = iconTint, size = EvoIcons.SizeRow)
         }
     }
+    if (phone != null) {
+        IconButton(onClick = { onDialPhone(phone.number) }) {
+            EvoSymbolIcon(MiuixIcons.Symbol.Phone, stringResource(R.string.clipboard_dial), tint = iconTint)
+        }
+        IconButton(onClick = { onComposeSms(phone.number) }) {
+            EvoSymbolIcon(MiuixIcons.Symbol.Messages, stringResource(R.string.clipboard_compose_sms), tint = iconTint)
+        }
+    }
     if (url != null) {
-        val label = stringResource(R.string.clipboard_open_link)
-        if (match == null) {
-            ClipboardActionButton(label) { onOpenUrl(url) }
-        } else {
-            // Keep the web link reachable alongside an app-specific action on narrow screens.
-            IconButton(onClick = { onOpenUrl(url) }) {
-                EvoSymbolIcon(MiuixIcons.Symbol.Link, label, tint = iconTint, size = EvoIcons.SizeRow)
-            }
+        IconButton(onClick = { onOpenUrl(url) }) {
+            EvoSymbolIcon(MiuixIcons.Symbol.Link, stringResource(R.string.clipboard_open_link), tint = iconTint, size = EvoIcons.SizeRow)
         }
     }
 }

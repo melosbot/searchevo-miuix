@@ -78,6 +78,7 @@ import com.searchevo.miuix.ui.theme.SearchEvoTheme
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.SmallTitle
@@ -95,7 +96,9 @@ import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.Copy
 import top.yukonga.miuix.kmp.icon.symbol.Paste
+import top.yukonga.miuix.kmp.icon.symbol.SelectAll
 import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollHorizontal
@@ -239,13 +242,12 @@ private fun ScreenContentWorkbench(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(
-                        text = stringResource(
-                            if (selectedIndices.size == tokens.size && tokens.isNotEmpty()) R.string.window_clear_selection
-                            else R.string.window_select_all,
-                        ),
+                    val allTokensSelected = selectedIndices.size == tokens.size && tokens.isNotEmpty()
+                    IconButton(
                         enabled = tokens.isNotEmpty(),
+                        minWidth = 48.dp,
                         minHeight = 48.dp,
+                        modifier = Modifier.semantics { selected = allTokensSelected },
                         onClick = {
                             if (selectedIndices.size == tokens.size) {
                                 selectedIndices.clear()
@@ -254,11 +256,23 @@ private fun ScreenContentWorkbench(
                                 selectedIndices.addAll(tokens.indices)
                             }
                         },
-                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                    TextButton(
-                        text = stringResource(R.string.window_copy),
+                    ) {
+                        EvoSymbolIcon(
+                            symbol = MiuixIcons.Symbol.SelectAll,
+                            contentDescription = stringResource(
+                                if (allTokensSelected) R.string.window_clear_selection else R.string.window_select_all,
+                            ),
+                            tint = when {
+                                tokens.isEmpty() -> MiuixTheme.colorScheme.disabledOnSecondaryVariant
+                                allTokensSelected -> MiuixTheme.colorScheme.primary
+                                else -> MiuixTheme.colorScheme.onSurface
+                            },
+                            size = EvoIcons.SizeNav,
+                        )
+                    }
+                    IconButton(
                         enabled = selectedText.isNotBlank(),
+                        minWidth = 48.dp,
                         minHeight = 48.dp,
                         onClick = {
                             if (selectedText.isNotBlank()) {
@@ -274,9 +288,15 @@ private fun ScreenContentWorkbench(
                                 }
                             }
                         },
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        insideMargin = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    )
+                    ) {
+                        EvoSymbolIcon(
+                            symbol = MiuixIcons.Symbol.Copy,
+                            contentDescription = stringResource(R.string.window_copy),
+                            tint = if (selectedText.isNotBlank()) MiuixTheme.colorScheme.primary
+                            else MiuixTheme.colorScheme.disabledOnSecondaryVariant,
+                            size = EvoIcons.SizeNav,
+                        )
+                    }
                 }
 
                 LazyRow(

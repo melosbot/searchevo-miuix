@@ -56,6 +56,9 @@
     <string name="page_no_shortcuts">暂无应用捷径，可扫描或手动添加。</string>
     <string name="page_other_shortcuts">其他捷径 (%1$d)</string>
     <string name="page_launch_shortcut">启动捷径</string>
+    <string name="page_shortcut_group_count">%1$d 项</string>
+    <string name="page_expand_shortcuts">展开捷径</string>
+    <string name="page_collapse_shortcuts">收起捷径</string>
     <string name="page_frozen">已冻结</string>
     <string name="page_not_installed">应用未安装</string>
     <string name="page_pinned">已置顶</string>

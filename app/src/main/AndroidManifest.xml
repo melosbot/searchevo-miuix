@@ -15,6 +15,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
@@ -163,6 +164,14 @@
         </activity>
 
         <activity
+            android:name=".ForegroundFreeformActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.SearchEvoMiuix.Overlay" />
+
+        <activity
             android:name=".ConfirmFreezeActivity"
             android:exported="false"
             android:excludeFromRecents="true"
@@ -200,7 +209,7 @@
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/screen_ocr_title"
-            android:launchMode="singleInstance"
+            android:launchMode="singleTask"
             android:taskAffinity=""
             android:theme="@style/Theme.SearchEvoMiuix.Overlay">
             <intent-filter>
@@ -221,6 +230,18 @@
                     android:scheme="searchevo" />
             </intent-filter>
         </activity>
+
+        <!-- Only the wheel and tile may initiate a capture directly. Public OCR links and
+             explicit CopyEVO callbacks still target ScreenOcrActivity, not this alias. -->
+        <activity-alias
+            android:name=".ScreenCapture"
+            android:exported="false"
+            android:targetActivity=".ScreenOcrActivity" />
+
+        <service
+            android:name=".service.OcrProjectionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <activity
             android:name=".QrScanActivity"

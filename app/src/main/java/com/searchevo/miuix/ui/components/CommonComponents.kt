@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -83,14 +82,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.anim.folmeSpring
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.DrawerListHandle
+import top.yukonga.miuix.kmp.icon.symbol.Ok
 import top.yukonga.miuix.kmp.icon.symbol.Pin
+import top.yukonga.miuix.kmp.icon.symbol.Sort1
 import top.yukonga.miuix.kmp.squircle.squircleBackground
 import top.yukonga.miuix.kmp.squircle.squircleBorder
 import top.yukonga.miuix.kmp.squircle.squircleClip
@@ -218,18 +217,23 @@ internal fun computeNextReorderIndex(
 }
 
 @Composable
-fun ReorderModeTogglePill(
+internal fun ReorderModeButton(
     isReordering: Boolean,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    TextButton(
-        text = stringResource(if (isReordering) R.string.finish_sorting else R.string.sort_items),
-        onClick = onToggle,
-        modifier = modifier,
-        textStyle = MiuixTheme.textStyles.body2,
-        colors = if (isReordering) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
-        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+    IconButton(onClick = onToggle, modifier = modifier) {
+        ReorderModeIcon(isReordering, EvoIcons.SizeAction)
+    }
+}
+
+@Composable
+internal fun ReorderModeIcon(isReordering: Boolean, size: Dp) {
+    EvoSymbolIcon(
+        symbol = if (isReordering) MiuixIcons.Symbol.Ok else MiuixIcons.Symbol.Sort1,
+        contentDescription = stringResource(if (isReordering) R.string.finish_sorting else R.string.sort_items),
+        tint = if (isReordering) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantActions,
+        size = size,
     )
 }
 

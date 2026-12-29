@@ -1,6 +1,8 @@
 package com.searchevo.miuix.data
 
+import com.searchevo.miuix.BuildConfig
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 @Serializable
 enum class SuggestionSourceOption(val label: String) {
@@ -217,7 +219,13 @@ enum class OcrEngineOption(val label: String, val shortLabel: String) {
     BAIDU_ACCURATE("百度高精度", "百度高精度"),
     XUNFEI_ONLINE("讯飞在线", "讯飞在线"),
     COPY_EVO_PLUGIN("CopyEVO 插件", "CopyEVO"),
-    ANDROID_SYSTEM("系统无障碍取词", "系统直取"),
+}
+
+@Serializable
+enum class OcrCaptureMode(val label: String) {
+    ACCESSIBILITY("无障碍"),
+    MEDIA_PROJECTION("录屏"),
+    ROOT("Root"),
 }
 
 @Serializable
@@ -229,7 +237,20 @@ data class OcrConfig(
     val baiduSecretKey: String = "",
     val xunfeiAppId: String = "",
     val xunfeiApiKey: String = "",
-)
+    val captureMode: OcrCaptureMode = OcrCaptureMode.ACCESSIBILITY,
+    @Transient val rootScreenshot: Boolean = false,
+) {
+    val effectiveCaptureMode: OcrCaptureMode
+        get() = when {
+            rootScreenshot && engine == OcrEngineOption.PADDLE_OFFLINE && BuildConfig.HAS_EMBEDDED_PADDLE_OCR ->
+                OcrCaptureMode.ROOT
+            captureMode == OcrCaptureMode.ROOT -> OcrCaptureMode.ACCESSIBILITY
+            else -> captureMode
+        }
+
+    val useRootScreenshot: Boolean
+        get() = effectiveCaptureMode == OcrCaptureMode.ROOT
+}
 
 @Serializable
 enum class EdgeTriggerAction(val label: String) {

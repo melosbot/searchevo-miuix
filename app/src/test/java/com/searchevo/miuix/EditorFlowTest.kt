@@ -8,6 +8,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import com.searchevo.miuix.data.AppShortcutItem
+import com.searchevo.miuix.data.OcrCaptureMode
 import com.searchevo.miuix.data.SuggestionSourceOption
 import com.searchevo.miuix.data.UserSettings
 import com.searchevo.miuix.ui.components.DualFieldCredentialDialog
@@ -44,6 +46,112 @@ class EditorFlowTest {
     }
 
     @Test
+    fun `engine and wheel sort icons toggle to done and back on a narrow screen`() {
+        runBlocking { SearchEvoApp.instance.settingsStore.replaceSettings(UserSettings(enableGlassBlur = false)) }
+        withSearchActivity(MainActivity::class.java) {
+            fun toggle(id: Int) {
+                val label = getString(id)
+                val button = awaitSearchItem(label)
+                assertEquals(listOf(label), button.config.getOrNull(SemanticsProperties.ContentDescription))
+                assertTrue(button.boundsInRoot.width >= 40 * resources.displayMetrics.density)
+                assertTrue(button.config[SemanticsActions.OnClick].action!!.invoke())
+            }
+            selectPage(R.string.nav_shortcuts)
+            click(R.string.page_engine_expand)
+            toggle(R.string.sort_items)
+            toggle(R.string.finish_sorting)
+            click(R.string.page_engine_collapse)
+            click(R.string.page_wheel_edit)
+            awaitSearchItem(getString(R.string.editor_wheel_title))
+            shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
+            toggle(R.string.sort_items)
+            toggle(R.string.finish_sorting)
+            awaitSearchItem(getString(R.string.sort_items))
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h1190dp-xhdpi")
+    fun `shortcuts fold by package while pins singletons and matches stay directly accessible`() {
+        val store = SearchEvoApp.instance.settingsStore
+        val shortcuts = listOf(
+            AppShortcutItem("pin", "付款码", "钱包", "example.wallet"),
+            AppShortcutItem("transit", "乘车码", "钱包", "example.wallet"),
+            AppShortcutItem("single", "另一应用的捷径", "钱包", "example.other"),
+            AppShortcutItem("scan", "扫一扫", "工具", "example.wallet"),
+            AppShortcutItem("web1", "个人网站", uri = "https://example.org"),
+            AppShortcutItem("web2", "常用网页", uri = "https://example.com"),
+        )
+        runBlocking { store.replaceSettings(UserSettings(shortcuts = shortcuts, pinnedShortcutIds = listOf("pin"))) }
+        withSearchActivity(MainActivity::class.java) {
+            selectPage(R.string.nav_shortcuts)
+            fun group(label: String) = awaitSearchNode(label) { node ->
+                node.config.getOrNull(SemanticsActions.OnClick)?.label == label &&
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "钱包" } == true
+            }
+            fun checkDirect(title: String) {
+                awaitSearchItem(getString(R.string.page_more_actions, title))
+            }
+            fun search(text: String) {
+                val input = awaitSearchNode("shortcut input") { it.config.contains(SemanticsActions.SetText) }
+                assertTrue(input.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text)))
+            }
+            val collapsed = group("展开捷径")
+            assertTrue(collapsed.config[SemanticsProperties.Text].any { it.text == "2 项" })
+            listOf("付款码", "另一应用的捷径", "个人网站", "常用网页").forEach(::checkDirect)
+            search("乘车")
+            checkDirect("乘车码")
+            search("")
+            assertTrue(group("展开捷径").config[SemanticsActions.OnClick].action!!.invoke())
+            checkDirect("扫一扫")
+            checkDirect("乘车码")
+            search("常用网页")
+            checkDirect("常用网页")
+            search("")
+            assertTrue(group("收起捷径").config[SemanticsActions.OnClick].action!!.invoke())
+            group("展开捷径")
+        }
+    }
+
+    @Test
+    fun `local OCR capture mode switches between accessibility, projection, and root without launching capture`() {
+        if (!BuildConfig.HAS_EMBEDDED_PADDLE_OCR) return
+        val store = SearchEvoApp.instance.settingsStore
+        runBlocking { store.replaceSettings(UserSettings(enableGlassBlur = false)) }
+        withSearchActivity(MainActivity::class.java) {
+            selectPage(R.string.nav_settings)
+            val list = awaitSearchNode("settings list") {
+                (it.config.getOrNull(SemanticsProperties.IndexForKey)?.invoke("ocr_card") ?: -1) >= 0
+            }
+            val index = list.config[SemanticsProperties.IndexForKey]("ocr_card")
+            assertTrue(list.config[SemanticsActions.ScrollToIndex].action!!.invoke(index))
+            fun checkMode(mode: OcrCaptureMode) {
+                awaitSearchNode("OCR capture mode ${mode.label}") { node ->
+                    val text = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+                    store.currentSnapshot()?.ocrConfig?.effectiveCaptureMode == mode &&
+                        getString(R.string.settings_ocr_capture_mode) in text && mode.label in text
+                }
+            }
+            fun choose(mode: OcrCaptureMode) {
+                click(R.string.settings_ocr_capture_mode)
+                val option = awaitSearchNode("option ${mode.label}") { node ->
+                    node.config.contains(SemanticsActions.OnClick) &&
+                        node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == mode.label } &&
+                        node.config.getOrNull(SemanticsProperties.Text).orEmpty().none { it.text == getString(R.string.settings_ocr_capture_mode) }
+                }
+                assertTrue(option.config[SemanticsActions.OnClick].action!!.invoke())
+                checkMode(mode)
+            }
+            checkMode(OcrCaptureMode.ACCESSIBILITY)
+            choose(OcrCaptureMode.MEDIA_PROJECTION)
+            choose(OcrCaptureMode.ROOT)
+            choose(OcrCaptureMode.ACCESSIBILITY)
+            assertFalse(isFinishing)
+            assertTrue(shadowOf(this).nextStartedActivityForResult == null)
+        }
+    }
+
+    @Test
     fun `glass is a single switch that preserves other preferences and stays on settings`() {
         val store = SearchEvoApp.instance.settingsStore
         runBlocking { store.replaceSettings(UserSettings(enableGlassBlur = true, appGridColumns = 6)) }
@@ -74,10 +182,15 @@ class EditorFlowTest {
         val store = SearchEvoApp.instance.settingsStore
         runBlocking { store.replaceSettings(UserSettings(enableGlassBlur = false, suggestionSource = SuggestionSourceOption.OFF)) }
         val original = checkNotNull(store.currentSnapshot()).engines
-        val controller = Robolectric.buildActivity(MainActivity::class.java).create(Bundle()).start().resume().visible().windowFocusChanged(true)
+        fun start(state: Bundle) = Robolectric.buildActivity(MainActivity::class.java).create(state).apply {
+            get().bindTestWindowClock()
+            start().resume().visible().windowFocusChanged(true)
+        }
+        val state = Bundle()
         val draft = "未保存的搜索引擎"
+        val first = start(Bundle())
         try {
-            with(controller.get()) {
+            with(first.get()) {
                 selectPage(R.string.nav_shortcuts)
                 click(R.string.page_add_engine)
                 click(R.string.editor_save)
@@ -87,7 +200,13 @@ class EditorFlowTest {
                 }
                 assertTrue(name.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(draft)))
             }
-            controller.recreate().windowFocusChanged(true)
+            first.pause().saveInstanceState(state)
+        } finally {
+            first.stop().destroy()
+        }
+        // Restore into a fresh window with its own frame clock and no retained ViewModel.
+        val controller = start(state)
+        try {
             with(controller.get()) {
                 awaitSearchNode("restored draft") { it.config.getOrNull(SemanticsProperties.EditableText)?.text == draft }
                 // Start from a fully open sheet: an interrupted entrance can finish its exit in a single frame.

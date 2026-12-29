@@ -7,7 +7,6 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.searchevo.miuix.BuildConfig
-import com.searchevo.miuix.ocr.OnlineOcrEngines
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,6 +14,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.util.UUID
 
@@ -24,10 +24,15 @@ class SettingsStore(private val context: Context) {
 
     private val json = Json {
         ignoreUnknownKeys = true
+        coerceInputValues = true
         encodeDefaults = true
     }
 
     private val settingsKey = stringPreferencesKey("user_settings_v1")
+
+    // Root capture is opt-in on this install only. Neither settings JSON nor Android's
+    // backup/transfer of the DataStore should carry that choice onto a new device.
+    private val rootScreenshotOptIn by lazy { context.noBackupFilesDir.resolve("root-ocr-enabled") }
 
     private val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateLock = Any()
@@ -64,7 +69,7 @@ class SettingsStore(private val context: Context) {
         }
     }
 
-    private fun decodePrefs(prefs: Preferences): UserSettings {
+    private suspend fun decodePrefs(prefs: Preferences): UserSettings {
         val raw = prefs[settingsKey]
         if (raw.isNullOrBlank()) {
             return synchronized(stateLock) {
@@ -83,11 +88,10 @@ class SettingsStore(private val context: Context) {
                 return cachedNormalized!!
             }
         }
-        val decoded = runCatching {
-            val parsed = json.decodeFromString<UserSettings>(raw)
-            normalize(parsed)
-        }.getOrElse {
-            normalize(UserSettings(shortcuts = presetShortcuts))
+        val decoded = withContext(Dispatchers.IO) {
+            val parsed = runCatching { json.decodeFromString<UserSettings>(raw) }
+                .getOrElse { return@withContext normalize(UserSettings(shortcuts = presetShortcuts)) }
+            normalize(parsed.copy(ocrConfig = parsed.ocrConfig.copy(rootScreenshot = rootScreenshotOptIn.isFile)))
         }
         synchronized(stateLock) {
             lastRawJson = raw
@@ -114,18 +118,18 @@ class SettingsStore(private val context: Context) {
         val validShortcutIds = parsed.shortcuts.mapTo(HashSet()) { it.id }
         val normalizedPinnedShortcuts = parsed.pinnedShortcutIds.distinct().filter { it in validShortcutIds }
         val normalizedDeletedShortcutIds = parsed.deletedShortcutIds.filterNot { it in validShortcutIds }.toSet()
-        val normalizedOcr = if (!BuildConfig.HAS_EMBEDDED_PADDLE_OCR &&
-            parsed.ocrConfig.engine == OcrEngineOption.PADDLE_OFFLINE
-        ) {
-            parsed.ocrConfig.copy(
-                engine = if (OnlineOcrEngines.isCopyEvoInstalled(context)) {
-                    OcrEngineOption.COPY_EVO_PLUGIN
-                } else {
-                    OcrEngineOption.ANDROID_SYSTEM
-                },
-            )
+        val sanitizedOcr = if (parsed.ocrConfig.captureMode == OcrCaptureMode.ROOT) {
+            parsed.ocrConfig.copy(captureMode = OcrCaptureMode.ACCESSIBILITY)
         } else {
             parsed.ocrConfig
+        }
+        val normalizedOcr = if (!BuildConfig.HAS_EMBEDDED_PADDLE_OCR &&
+            sanitizedOcr.engine == OcrEngineOption.PADDLE_OFFLINE
+        ) {
+            // Never opt into uploading screenshots just because the local model is unavailable.
+            sanitizedOcr.copy(engine = OcrEngineOption.COPY_EVO_PLUGIN)
+        } else {
+            sanitizedOcr
         }
         val normalizedWheelSlots = normalizeWheelSlots(parsed.wheelSlots)
         return parsed.copy(
@@ -174,9 +178,24 @@ class SettingsStore(private val context: Context) {
         context.evoDataStore.edit { prefs ->
             val current = decodePrefs(prefs)
             val updated = normalize(transform(current))
-            committed = updated
-            if (updated != current || prefs[settingsKey].isNullOrBlank()) {
-                val encoded = json.encodeToString(UserSettings.serializer(), updated)
+            val persisted = if (updated.ocrConfig.rootScreenshot != current.ocrConfig.rootScreenshot) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (updated.ocrConfig.rootScreenshot) {
+                            rootScreenshotOptIn.parentFile?.mkdirs()
+                            rootScreenshotOptIn.createNewFile()
+                        } else {
+                            rootScreenshotOptIn.delete()
+                        }
+                    }
+                    updated.copy(ocrConfig = updated.ocrConfig.copy(rootScreenshot = rootScreenshotOptIn.isFile))
+                }
+            } else {
+                updated
+            }
+            committed = persisted
+            if (persisted != current || prefs[settingsKey].isNullOrBlank()) {
+                val encoded = json.encodeToString(UserSettings.serializer(), persisted)
                 prefs[settingsKey] = encoded
                 committedRaw = encoded
             }

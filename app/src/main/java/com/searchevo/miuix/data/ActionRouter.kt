@@ -2,9 +2,6 @@ package com.searchevo.miuix.data
 
 import android.content.Context
 import android.content.Intent
-import android.os.Handler
-import android.os.Looper
-import android.widget.Toast
 import com.searchevo.miuix.OverlaySearchActivity
 import com.searchevo.miuix.ScreenContentActivity
 import com.searchevo.miuix.ScreenOcrActivity
@@ -54,33 +51,15 @@ object ActionRouter {
         }
     }
 
-    fun openScreenOcr(context: Context, engine: OcrEngineOption) {
-        if (engine == OcrEngineOption.COPY_EVO_PLUGIN) {
-            if (OnlineOcrEngines.launchCopyEvoPlugin(context)) {
-                return
-            }
-            runOnMain {
-                Toast.makeText(context, "未检测到外接 CopyEVO，已转用内置识屏", Toast.LENGTH_SHORT).show()
-            }
+    fun buildScreenOcrIntent(context: Context, engine: OcrEngineOption): Intent {
+        if (engine == OcrEngineOption.COPY_EVO_PLUGIN && OnlineOcrEngines.isCopyEvoInstalled(context)) {
+            return OnlineOcrEngines.copyEvoIntent(context)
         }
-        runOnMain {
-            val acc = EvoAccessibilityService.instance
-            if (acc != null) {
-                acc.captureScreenForOcr()
-            } else {
-                val intent = Intent(context, ScreenOcrActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                runCatching { context.startActivity(intent) }
-            }
-        }
+        return Intent().setClassName(context, ScreenOcrActivity.CAPTURE_ENTRY)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            block()
-        } else {
-            Handler(Looper.getMainLooper()).post(block)
-        }
-    }
+    fun openScreenOcr(context: Context, engine: OcrEngineOption): Boolean = runCatching {
+        context.startActivity(buildScreenOcrIntent(context, engine))
+    }.isSuccess
 }

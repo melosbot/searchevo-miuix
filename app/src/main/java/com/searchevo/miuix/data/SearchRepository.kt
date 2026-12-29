@@ -1,6 +1,7 @@
 package com.searchevo.miuix.data
 
 import android.Manifest
+import android.app.Activity
 import android.app.ActivityOptions
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -13,7 +14,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
@@ -604,6 +604,7 @@ class SearchRepository(
     suspend fun launchAppInFreeform(
         packageName: String,
         isForegroundApp: Boolean = false,
+        host: Activity? = null,
     ): Boolean {
         if (!safePkgRegex.matches(packageName) || packageName == context.packageName) return false
         val wasFrozen = isAppFrozen(packageName)
@@ -612,68 +613,58 @@ class SearchRepository(
             if (!unfrozen) return false
             delay(160)
         }
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
-            ?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtra("miui.intent.extra.WINDOW_MODE", 5)
-            } ?: return false
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (isForegroundApp) {
+            launchIntent.removeFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        }
 
+        // A successful shell start would skip Xiaomi's actual scale and reflow the app instead.
+        if (host != null && (host.isFinishing || host.isDestroyed)) return false
+        val started = (host != null && MiuiFreeform.launch(host, launchIntent)) ||
+            launchGenericFreeform(launchIntent, returnHome = isForegroundApp && host == null)
+        if (started) {
+            settingsStore.recordAppLaunch(packageName)
+            if (wasFrozen) refreshSinglePackage(packageName)
+        }
+        return started
+    }
+
+    private suspend fun launchGenericFreeform(launchIntent: Intent, returnHome: Boolean): Boolean {
         val comp = launchIntent.component
         val cls = comp?.className.orEmpty()
         val hasSafeComponent = comp != null &&
             safePkgRegex.matches(comp.packageName) &&
             Regex("""^[a-zA-Z0-9._$]+$""").matches(cls)
 
-        // 1. Prefer a privileged `am start --windowingMode 5` because Android 12+ blocks
-        //    ActivityOptions reflection for third-party apps (silently launching fullscreen).
-        //    When converting the currently foreground fullscreen app, briefly return to Home first
-        //    so HyperOS / Android moves the existing task into a floating freeform window.
+        // On other ROMs the shell can request freeform even if the SDK setter is unavailable.
         if (hasSafeComponent) {
             val startFreeformCmd = "am start --user 0 --windowingMode 5 -f 0x10000000 -n '${comp.packageName}/$cls'"
-            val fullCmd = if (isForegroundApp) {
+            val fullCmd = if (returnHome) {
                 "am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1; " +
                     "sleep 0.18; $startFreeformCmd"
             } else {
                 startFreeformCmd
             }
             val shellRes = rootShellExecutor.execute(fullCmd, timeoutMs = 6_000L)
-            if (shellRes.status == RootShellStatus.SUCCESS) {
-                settingsStore.recordAppLaunch(packageName)
-                return true
-            }
+            if (shellRes.status == RootShellStatus.SUCCESS) return true
         }
 
-        // 2. Ordinary-app fallback: only claim success if hidden setLaunchWindowingMode actually worked.
-        val dm = context.resources.displayMetrics
-        val w = (dm.widthPixels * 0.74f).toInt().coerceAtLeast(320)
-        val h = (dm.heightPixels * 0.62f).toInt().coerceAtLeast(420)
-        val left = (dm.widthPixels - w) / 2
-        val top = (dm.heightPixels - h) / 2
-        val bounds = Rect(left, top, left + w, top + h)
-
+        // Leave sizing to the window manager. Smaller launch bounds are not a scale factor.
         val options = ActivityOptions.makeBasic()
         val setModeOk = runCatching {
             ActivityOptions::class.java
                 .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
                 .invoke(options, 5)
         }.isSuccess
-        runCatching { options.setLaunchBounds(bounds) }
-
-        if (setModeOk) {
-            if (isForegroundApp) {
-                com.searchevo.miuix.service.EvoAccessibilityService.instance
-                    ?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
-                delay(180)
-            }
-            val startedViaOptions = runCatching {
-                context.startActivity(launchIntent, options.toBundle())
-            }.isSuccess
-            if (startedViaOptions) {
-                settingsStore.recordAppLaunch(packageName)
-                return true
-            }
+        if (!setModeOk) return false
+        if (returnHome) {
+            com.searchevo.miuix.service.EvoAccessibilityService.instance
+                ?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+            delay(180)
         }
-        return false
+        return runCatching { context.startActivity(launchIntent, options.toBundle()) }.isSuccess
     }
 
     fun openAppDetails(packageName: String): Boolean {
@@ -1046,12 +1037,14 @@ class SearchRepository(
         }.isSuccess
     }
 
-    fun dialPhone(phone: String) {
-        if (phone.isBlank()) return
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(intent) }
+    fun dialPhone(phone: String): Boolean = openPhoneApp(Intent.ACTION_DIAL, "tel", phone)
+
+    fun composeSms(phone: String): Boolean = openPhoneApp(Intent.ACTION_SENDTO, "smsto", phone)
+
+    private fun openPhoneApp(action: String, scheme: String, phone: String): Boolean {
+        if (phone.isBlank()) return false
+        val intent = Intent(action, Uri.fromParts(scheme, phone, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(intent) }.isSuccess
     }
 
     fun openContactCard(contactId: Long) {

@@ -21,7 +21,9 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import com.searchevo.miuix.ConfirmFreezeActivity
+import com.searchevo.miuix.ForegroundFreeformActivity
 import com.searchevo.miuix.MainActivity
+import com.searchevo.miuix.R
 import com.searchevo.miuix.OverlaySearchActivity
 import com.searchevo.miuix.SearchEvoApp
 import com.searchevo.miuix.data.ActionRouter
@@ -781,7 +783,7 @@ class EdgeHandleController(
                     SearchEvoApp.instance.appScope.launch {
                         val engine = runCatching {
                             SearchEvoApp.instance.settingsStore.settingsFlow.first().ocrConfig.engine
-                        }.getOrDefault(OcrEngineOption.ANDROID_SYSTEM)
+                        }.getOrDefault(OcrEngineOption.PADDLE_OFFLINE)
                         ActionRouter.openScreenOcr(context, engine)
                     }
                 }
@@ -823,10 +825,9 @@ class EdgeHandleController(
                             }
                             return@launch
                         }
-                        val ok = repo.launchAppInFreeform(pkg, isForegroundApp = true)
-                        if (!ok) {
+                        if (!ForegroundFreeformActivity.open(context, pkg)) {
                             Handler(Looper.getMainLooper()).post {
-                                Toast.makeText(context.applicationContext, "切换小窗失败：请授权 Root 或 Shizuku，并检查系统自由窗口支持", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context.applicationContext, R.string.foreground_freeform_failed, Toast.LENGTH_SHORT).show()
                             }
                         }
                     }

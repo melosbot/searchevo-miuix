@@ -80,7 +80,7 @@ import com.searchevo.miuix.ui.SearchUiState
 import com.searchevo.miuix.ui.components.AppIconView
 import com.searchevo.miuix.ui.components.ShortcutIconView
 import com.searchevo.miuix.ui.components.BrowserEntryResultRow
-import com.searchevo.miuix.ui.components.ClipboardHintActions
+import com.searchevo.miuix.ui.components.ClipboardHintContent
 import com.searchevo.miuix.ui.components.ContactResultRow
 import com.searchevo.miuix.ui.components.EngineItemChip
 import com.searchevo.miuix.ui.components.EngineTagHintsRow
@@ -120,7 +120,6 @@ import top.yukonga.miuix.kmp.icon.symbol.FreezePanes
 import top.yukonga.miuix.kmp.icon.symbol.Link
 import top.yukonga.miuix.kmp.icon.symbol.Messages
 import top.yukonga.miuix.kmp.icon.symbol.OpenWithOtherApp
-import top.yukonga.miuix.kmp.icon.symbol.Paste
 import top.yukonga.miuix.kmp.icon.symbol.Pin
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
 import top.yukonga.miuix.kmp.icon.symbol.Search
@@ -157,6 +156,7 @@ fun SearchScreen(
     onOpenUrl: (String) -> Unit,
     onLaunchCopyDirect: (CopyDirectMatch) -> Unit,
     onDialPhone: (String) -> Unit,
+    onComposeSms: (String) -> Unit,
     onOpenContactCard: (Long) -> Unit,
     onCopyText: (String, String) -> Unit,
     onOpenJieba: (String) -> Unit,
@@ -480,17 +480,7 @@ fun SearchScreen(
                                 .padding(start = 16.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            SymbolBadge(symbol = MiuixIcons.Symbol.Paste, size = 34.dp, iconSize = 18.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = clip.text,
-                                modifier = Modifier.weight(1f),
-                                style = MiuixTheme.textStyles.body2,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            ClipboardHintActions(clip, onOpenUrl, onLaunchCopyDirect, onOpenJieba)
+                            ClipboardHintContent(clip, onOpenUrl, onLaunchCopyDirect, onOpenJieba, onDialPhone, onComposeSms)
                         }
                     }
                 }

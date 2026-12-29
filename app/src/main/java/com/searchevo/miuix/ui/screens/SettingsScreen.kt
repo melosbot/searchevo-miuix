@@ -52,6 +52,7 @@ import com.searchevo.miuix.data.EdgeConfig
 import com.searchevo.miuix.data.EdgeTriggerAction
 import com.searchevo.miuix.data.EdgeTriggerMode
 import com.searchevo.miuix.data.ItemDisplayMode
+import com.searchevo.miuix.data.OcrCaptureMode
 import com.searchevo.miuix.data.OcrConfig
 import com.searchevo.miuix.data.OcrEngineOption
 import com.searchevo.miuix.data.OcrModeOption
@@ -65,7 +66,7 @@ import com.searchevo.miuix.ocr.CopyEvoOcrEngine
 import com.searchevo.miuix.ocr.OnlineOcrEngines
 import com.searchevo.miuix.service.EdgeOverlayService
 import com.searchevo.miuix.service.EvoAccessibilityService
-import com.searchevo.miuix.ui.components.ReorderModeTogglePill
+import com.searchevo.miuix.ui.components.ReorderModeButton
 import com.searchevo.miuix.ui.components.SmoothReorderColumn
 import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -688,7 +689,7 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f).semantics { heading() },
                         insideMargin = PaddingValues(start = 28.dp, top = 8.dp, end = 4.dp, bottom = 8.dp),
                     )
-                    ReorderModeTogglePill(
+                    ReorderModeButton(
                         isReordering = isReorderingSections,
                         onToggle = { isReorderingSections = !isReorderingSections },
                         modifier = Modifier.padding(end = 12.dp),
@@ -755,6 +756,42 @@ fun SettingsScreen(
                         title = "屏幕识字引擎",
                         backdrop = backdrop,
                     )
+                    if (!isCopyEvo) {
+                        val captureModes = remember(isPaddle) {
+                            if (isPaddle) {
+                                listOf(OcrCaptureMode.ACCESSIBILITY, OcrCaptureMode.MEDIA_PROJECTION, OcrCaptureMode.ROOT)
+                            } else {
+                                listOf(OcrCaptureMode.ACCESSIBILITY, OcrCaptureMode.MEDIA_PROJECTION)
+                            }
+                        }
+                        val captureModeLabels = remember(captureModes) { captureModes.map { it.label } }
+                        val activeCaptureMode = ocr.effectiveCaptureMode
+                        val captureModeSummary = when (activeCaptureMode) {
+                            OcrCaptureMode.ACCESSIBILITY -> stringResource(
+                                if (accRunning) R.string.ocr_accessibility_summary else R.string.ocr_accessibility_disabled_summary,
+                            )
+                            OcrCaptureMode.MEDIA_PROJECTION -> stringResource(R.string.ocr_projection_summary)
+                            OcrCaptureMode.ROOT -> stringResource(R.string.settings_ocr_root_summary)
+                        }
+                        GlassDropdownPreference(
+                            items = captureModeLabels,
+                            selectedIndex = captureModes.indexOf(activeCaptureMode).coerceAtLeast(0),
+                            onSelectedIndexChange = { idx ->
+                                captureModes.getOrNull(idx)?.let { mode ->
+                                    onUpdateOcr {
+                                        if (mode == OcrCaptureMode.ROOT) {
+                                            it.copy(rootScreenshot = true)
+                                        } else {
+                                            it.copy(captureMode = mode, rootScreenshot = false)
+                                        }
+                                    }
+                                }
+                            },
+                            title = stringResource(R.string.settings_ocr_capture_mode),
+                            summary = captureModeSummary,
+                            backdrop = backdrop,
+                        )
+                    }
                     AnimatedVisibility(
                         visible = isPaddle,
                         enter = expandOcrSettings,

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.searchevo.miuix.R
 import com.searchevo.miuix.SearchEvoApp
 import com.searchevo.miuix.data.AppShortcutItem
+import com.searchevo.miuix.data.InstalledApp
 import com.searchevo.miuix.data.PinyinMatcher
 import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.UserSettings
@@ -66,7 +67,7 @@ import com.searchevo.miuix.ui.components.AppIconView
 import com.searchevo.miuix.ui.components.EvoIcons
 import com.searchevo.miuix.ui.components.EvoSymbolIcon
 import com.searchevo.miuix.ui.components.GroupedCardItemContainer
-import com.searchevo.miuix.ui.components.ReorderModeTogglePill
+import com.searchevo.miuix.ui.components.ReorderModeButton
 import com.searchevo.miuix.ui.components.ShortcutIconView
 import com.searchevo.miuix.ui.components.SmoothReorderColumn
 import com.searchevo.miuix.ui.components.WheelSlotIconView
@@ -106,6 +107,7 @@ import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 @Composable
 fun ShortcutsScreen(
     settings: UserSettings,
+    apps: List<InstalledApp>,
     isScanningShortcuts: Boolean = false,
     topPadding: Dp,
     bottomPadding: Dp,
@@ -167,20 +169,29 @@ fun ShortcutsScreen(
         availableShortcuts.filterNot { it.id in pinnedShortcutSet }
     }
 
-    val filteredShortcuts = remember(availableShortcuts, shortcutQuery, pinnedShortcutSet) {
+    val appNames = remember(apps) { apps.associate { it.packageName to it.label } }
+    var expandedPackages by rememberSaveable { mutableStateOf(emptySet<String>()) }
+    // Keep the priority of the first shortcut in each group. A URL or shell command has no publisher.
+    val shortcutGroups = remember(unpinnedShortcuts) {
+        unpinnedShortcuts.groupBy { shortcut ->
+            if (shortcut.isShellShortcut || shortcut.packageName.isBlank()) "single:${shortcut.id}"
+            else "app:${shortcut.packageName}"
+        }.values
+    }
+    val filteredShortcuts = remember(availableShortcuts, shortcutQuery, settings.pinnedShortcutIds, settings.shortcutUsageCounts, appNames) {
         val q = shortcutQuery.trim()
         if (q.isEmpty()) {
             availableShortcuts
         } else {
             val pinOrder = settings.pinnedShortcutIds.withIndex().associate { it.value to it.index }
             availableShortcuts.mapNotNull { sc ->
-                val py = pinyinCache.getOrPut("${sc.name}|${sc.category}") {
-                    PinyinMatcher.buildIndex("${sc.name} ${sc.category}")
-                }
+                val publisher = appNames[sc.packageName].orEmpty()
+                val label = "${sc.name} ${sc.category} $publisher"
+                val py = pinyinCache.getOrPut(label) { PinyinMatcher.buildIndex(label) }
                 val extra = if (sc.isShellShortcut) {
                     "${sc.category} shell 命令 ${sc.shellCommand}"
                 } else {
-                    "${sc.category} ${sc.packageName} ${sc.uri}"
+                    "${sc.category} $publisher ${sc.packageName} ${sc.uri}"
                 }
                 val score = PinyinMatcher.score(q, sc.name, py.fullPinyin, py.initials, extra)
                 if (score > 0) {
@@ -286,7 +297,7 @@ fun ShortcutsScreen(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         if (enginesExpanded && sortedEngines.size > 1) {
-                            ReorderModeTogglePill(
+                            ReorderModeButton(
                                 isReordering = isReorderingEngines,
                                 onToggle = { isReorderingEngines = !isReorderingEngines },
                             )
@@ -503,7 +514,7 @@ fun ShortcutsScreen(
                         ) {
                             ListTitle(stringResource(R.string.editor_pinned_apps, pinnedShortcuts.size))
                             if (pinnedShortcuts.size > 1) {
-                                ReorderModeTogglePill(
+                                ReorderModeButton(
                                     isReordering = isReorderingPinnedShortcuts,
                                     onToggle = { isReorderingPinnedShortcuts = !isReorderingPinnedShortcuts },
                                     modifier = Modifier.padding(end = 12.dp),
@@ -552,76 +563,64 @@ fun ShortcutsScreen(
                             )
                         }
                     }
-                } else if (unpinnedShortcuts.isNotEmpty()) {
-                    if (pinnedShortcuts.isNotEmpty()) {
-                        item(key = "all_shortcuts_header", contentType = "section_header") {
-                            SmallTitle(
-                                text = stringResource(R.string.page_other_shortcuts, unpinnedShortcuts.size),
-                                modifier = Modifier.semantics { heading() },
-                            )
-                        }
-                    }
-                    itemsIndexed(
-                        items = unpinnedShortcuts,
-                        key = { _, sc -> "sc_${sc.id}" },
-                        contentType = { _, _ -> "shortcut_row" },
-                    ) { index, shortcut ->
-                        GroupedCardItemContainer(
-                            index = index,
-                            totalCount = unpinnedShortcuts.size,
-                        ) {
-                            ShortcutRowContent(
-                                backdrop = backdrop,
-                                shortcut = shortcut,
-                                isPinned = false,
-                                isFrozen = !shortcut.isShellShortcut && repo.isAppFrozenCached(shortcut.packageName),
-                                isAvailable = shortcut.isShellShortcut || repo.isPackageInstalledOrFrozen(shortcut.packageName),
-                                usageCount = settings.shortcutUsageCounts[shortcut.id] ?: 0,
-                                onLaunch = { onLaunchShortcut(shortcut) },
-                                onTogglePin = { onTogglePinShortcut(shortcut.id) },
-                                dragHandle = null,
-                                onAddToWheel = { onAddShortcutToWheel(shortcut) },
-                                onEdit = { onEditShortcut(shortcut) },
-                            )
-                        }
+                } else if (pinnedShortcuts.isNotEmpty() && unpinnedShortcuts.isNotEmpty()) {
+                    item(key = "all_shortcuts_header", contentType = "section_header") {
+                        SmallTitle(
+                            text = stringResource(R.string.page_other_shortcuts, unpinnedShortcuts.size),
+                            modifier = Modifier.semantics { heading() },
+                        )
                     }
                 }
-            } else {
-                if (filteredShortcuts.isEmpty()) {
-                    item(key = "shortcuts_search_empty", contentType = "card") {
-                        Card(modifier = cardModifier) {
-                            Text(
-                                text = stringResource(R.string.editor_wheel_no_shortcuts),
-                                style = MiuixTheme.textStyles.body2,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                modifier = Modifier.padding(16.dp),
-                            )
+            } else if (filteredShortcuts.isEmpty()) {
+                item(key = "shortcuts_search_empty", contentType = "card") {
+                    Card(modifier = cardModifier) {
+                        Text(
+                            text = stringResource(R.string.editor_wheel_no_shortcuts),
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                }
+            }
+
+            val searching = shortcutQuery.isNotBlank()
+            val groups = if (searching) listOf(filteredShortcuts) else shortcutGroups
+            for (group in groups) {
+                val headerSize = if (!searching && group.size > 1) 1 else 0
+                val publisher = if (headerSize == 0) null else group.publisherLabel(appNames)
+                if (publisher != null) {
+                    val pkg = group.first().packageName
+                    val expanded = pkg in expandedPackages
+                    item(key = "sc_group:$pkg", contentType = "shortcut_group") {
+                        GroupedCardItemContainer(index = 0, totalCount = if (expanded) group.size + 1 else 1) {
+                            ShortcutGroupHeader(pkg, publisher, group.size, expanded) {
+                                expandedPackages = if (expanded) expandedPackages - pkg else expandedPackages + pkg
+                            }
                         }
                     }
-                } else {
-                    itemsIndexed(
-                        items = filteredShortcuts,
-                        key = { _, sc -> "sc_q_${sc.id}" },
-                        contentType = { _, _ -> "shortcut_row" },
-                    ) { index, shortcut ->
-                        GroupedCardItemContainer(
-                            index = index,
-                            totalCount = filteredShortcuts.size,
-                        ) {
-                            ShortcutRowContent(
-                                backdrop = backdrop,
-                                shortcut = shortcut,
-                                isPinned = shortcut.id in pinnedShortcutSet,
-                                isFrozen = !shortcut.isShellShortcut && repo.isAppFrozenCached(shortcut.packageName),
-                                isAvailable = shortcut.isShellShortcut || repo.isPackageInstalledOrFrozen(shortcut.packageName),
-                                usageCount = settings.shortcutUsageCounts[shortcut.id] ?: 0,
-                                onLaunch = { onLaunchShortcut(shortcut) },
-                                onTogglePin = { onTogglePinShortcut(shortcut.id) },
-                                dragHandle = null,
-                                onAddToWheel = { onAddShortcutToWheel(shortcut) },
-                                onEdit = { onEditShortcut(shortcut) },
-                            )
-                        }
+                    if (!expanded) continue
+                }
+                itemsIndexed(
+                    items = group,
+                    key = { _, sc -> "sc:${sc.id}" },
+                    contentType = { _, _ -> "shortcut_row" },
+                ) { index, shortcut ->
+                    GroupedCardItemContainer(index = index + headerSize, totalCount = group.size + headerSize) {
+                        ShortcutRowContent(
+                            backdrop = backdrop,
+                            shortcut = shortcut,
+                            publisher = publisher,
+                            isPinned = shortcut.id in pinnedShortcutSet,
+                            isFrozen = !shortcut.isShellShortcut && repo.isAppFrozenCached(shortcut.packageName),
+                            isAvailable = shortcut.isShellShortcut || repo.isPackageInstalledOrFrozen(shortcut.packageName),
+                            usageCount = settings.shortcutUsageCounts[shortcut.id] ?: 0,
+                            onLaunch = { onLaunchShortcut(shortcut) },
+                            onTogglePin = { onTogglePinShortcut(shortcut.id) },
+                            dragHandle = null,
+                            onAddToWheel = { onAddShortcutToWheel(shortcut) },
+                            onEdit = { onEditShortcut(shortcut) },
+                        )
                     }
                 }
             }
@@ -629,10 +628,45 @@ fun ShortcutsScreen(
     }
 }
 
+private fun List<AppShortcutItem>.publisherLabel(appNames: Map<String, String>): String {
+    val pkg = first().packageName
+    return appNames[pkg] ?: firstNotNullOfOrNull { shortcut ->
+        shortcut.category.takeUnless { it.isBlank() || it == "自定义" }
+    } ?: pkg
+}
+
+@Composable
+private fun ShortcutGroupHeader(packageName: String, label: String, count: Int, expanded: Boolean, toggle: () -> Unit) {
+    BasicComponent(
+        startAction = { AppIconView(packageName, label, size = 40.dp) },
+        endActions = {
+            Text(
+                text = stringResource(R.string.page_shortcut_group_count, count),
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                style = MiuixTheme.textStyles.body2,
+                modifier = Modifier.padding(end = 12.dp),
+            )
+            EvoSymbolIcon(
+                symbol = if (expanded) MiuixIcons.Symbol.CollapseList else MiuixIcons.Symbol.ExpandList,
+                contentDescription = null,
+                tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                size = EvoIcons.SizeRow,
+            )
+        },
+        insideMargin = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        onClick = toggle,
+        role = Role.Button,
+        onClickLabel = stringResource(if (expanded) R.string.page_collapse_shortcuts else R.string.page_expand_shortcuts),
+    ) {
+        Text(label, style = MiuixTheme.textStyles.body1, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 @Composable
 private fun ShortcutRowContent(
     backdrop: Backdrop?,
     shortcut: AppShortcutItem,
+    publisher: String? = null,
     isPinned: Boolean,
     isFrozen: Boolean,
     isAvailable: Boolean,
@@ -652,7 +686,7 @@ private fun ShortcutRowContent(
         },
         if (shortcut.isShellShortcut) stringResource(R.string.editor_shortcut_shell) else null,
         usageLabel(isPinned, usageCount),
-        shortcut.category.takeIf { it.isNotBlank() },
+        shortcut.category.takeIf { it.isNotBlank() && it != publisher },
     ).joinToString(" · ")
     ManagedRow(
         name = shortcut.name,
@@ -660,8 +694,9 @@ private fun ShortcutRowContent(
         icon = {
             ShortcutIconView(
                 shortcut = shortcut,
-                size = 40.dp,
-                modifier = if (isFrozen) Modifier.alpha(0.56f) else Modifier,
+                size = if (publisher == null) 40.dp else 32.dp,
+                modifier = Modifier.padding(start = if (publisher == null) 0.dp else 20.dp)
+                    .then(if (isFrozen) Modifier.alpha(0.56f) else Modifier),
             )
         },
         onClick = onLaunch,

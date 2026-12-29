@@ -26,7 +26,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -53,6 +52,8 @@ import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Clear
+import top.yukonga.miuix.kmp.icon.symbol.FullScreen
+import top.yukonga.miuix.kmp.icon.symbol.Paste
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
@@ -143,29 +144,33 @@ fun ToolsScreen(
                         modifier = Modifier.weight(1f).semantics { heading() },
                         insideMargin = PaddingValues(start = 28.dp, top = 8.dp, bottom = 8.dp),
                     )
-                    val actionColors = ButtonDefaults.textButtonColors(
-                        color = Color.Transparent,
-                        textColor = MiuixTheme.colorScheme.primary,
-                    )
-                    TextButton(
-                        text = stringResource(R.string.page_paste),
+                    IconButton(
                         onClick = {
                             val clip = onReadClipboard()
                             if (clip.isNotBlank()) quickTextState.setTextAndPlaceCursorAtEnd(clip)
                         },
-                        colors = actionColors,
-                        textStyle = MiuixTheme.textStyles.body1,
+                        minWidth = 48.dp,
                         minHeight = 48.dp,
-                        insideMargin = PaddingValues(8.dp),
-                    )
-                    TextButton(
-                        text = stringResource(R.string.tools_full_screen),
+                    ) {
+                        EvoSymbolIcon(
+                            symbol = MiuixIcons.Symbol.Paste,
+                            contentDescription = stringResource(R.string.page_paste),
+                            tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                            size = EvoIcons.SizeRow,
+                        )
+                    }
+                    IconButton(
                         onClick = { onOpenFullJieba(quickText) },
-                        colors = actionColors,
-                        textStyle = MiuixTheme.textStyles.body1,
+                        minWidth = 48.dp,
                         minHeight = 48.dp,
-                        insideMargin = PaddingValues(8.dp),
-                    )
+                    ) {
+                        EvoSymbolIcon(
+                            symbol = MiuixIcons.Symbol.FullScreen,
+                            contentDescription = stringResource(R.string.tools_full_screen),
+                            tint = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                            size = EvoIcons.SizeRow,
+                        )
+                    }
                 }
             }
 
