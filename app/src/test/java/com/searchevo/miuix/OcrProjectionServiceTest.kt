@@ -154,11 +154,11 @@ class OcrProjectionServiceTest {
 
     private fun withCapture(block: (ScreenOcrActivity) -> Unit) = withService {
         val intent = ActionRouter.buildScreenOcrIntent(app, OcrEngineOption.BAIDU_GENERAL)
-        val screen = Robolectric.buildActivity(ScreenOcrActivity::class.java, intent).create().start()
+        val screen = Robolectric.buildActivity(ScreenOcrActivity::class.java, intent).create().start().resume().visible().windowFocusChanged(true)
         try {
             block(screen.get())
         } finally {
-            screen.stop().destroy()
+            screen.pause().stop().destroy()
         }
     }
 
@@ -167,6 +167,8 @@ class OcrProjectionServiceTest {
         assertTrue(events.isEmpty())
         shadowOf(screen).receiveResult(request.intent, Activity.RESULT_OK, Intent("test.GRANT"))
         main.idle()
+        assertTrue(events.isEmpty())
+        main.idleFor(screen.projectionSettleDelayMs + 50L, TimeUnit.MILLISECONDS)
         assertEquals(listOf("grant", "register", "display"), events)
     }
 
@@ -219,10 +221,21 @@ class OcrProjectionServiceTest {
         shadowOf(service).setThrowInStartForeground(SecurityException("denied"))
         val request = shadowOf(screen).nextStartedActivityForResult
         shadowOf(screen).receiveResult(request.intent, Activity.RESULT_OK, Intent("test.GRANT"))
-        main.idle()
+        main.idleFor(screen.projectionSettleDelayMs + 50L, TimeUnit.MILLISECONDS)
         assertTrue(events.isEmpty())
         assertTrue(shadowOf(app).boundServiceConnections.isEmpty())
         assertTrue(shadowOf(service).isForegroundStopped)
+    }
+
+    @Test fun `closing before the consent dialog settles never consumes grant or binds service`() = withCapture { screen ->
+        val request = shadowOf(screen).nextStartedActivityForResult
+        shadowOf(screen).receiveResult(request.intent, Activity.RESULT_OK, Intent("test.GRANT"))
+        main.idle()
+        assertTrue(events.isEmpty())
+        screen.finish()
+        main.idleFor(screen.projectionSettleDelayMs + 100L, TimeUnit.MILLISECONDS)
+        assertTrue(events.isEmpty())
+        assertTrue(shadowOf(app).boundServiceConnections.isEmpty())
     }
 
     @Test fun `single padded frame stops sharing before the bitmap is delivered`() = withCapture { screen ->

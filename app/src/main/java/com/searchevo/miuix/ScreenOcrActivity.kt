@@ -111,6 +111,7 @@ import com.searchevo.miuix.ui.theme.SearchEvoTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -154,6 +155,7 @@ private data class OcrImage(val bitmap: Bitmap, val offlineOnly: Boolean = false
 class ScreenOcrActivity : ComponentActivity() {
 
     internal var rootCapture = RootOcrCapture()
+    internal var projectionSettleDelayMs = 350L
     internal var accessibilityCapture: suspend () -> Bitmap? = { EvoAccessibilityService.instance?.captureOcrFrame() }
     internal var isAccessibilityReady: () -> Boolean = {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && EvoAccessibilityService.instance != null
@@ -182,6 +184,13 @@ class ScreenOcrActivity : ComponentActivity() {
         capturing = true
         inputJob = lifecycleScope.launch {
             try {
+                // Wait for the system screen-sharing dialog exit animation to clear the screen.
+                if (projectionSettleDelayMs > 0L) {
+                    withTimeoutOrNull(1_000L) {
+                        if (!hasWindowFocus()) windowFocused.first { it }
+                    }
+                    delay(projectionSettleDelayMs)
+                }
                 image = captureOcrFrame(grant)?.let { OcrImage(it) }
                 if (image == null) errorHint = getString(R.string.window_ocr_capture_failed)
             } catch (cancelled: CancellationException) {
