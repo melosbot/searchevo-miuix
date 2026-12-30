@@ -2,7 +2,9 @@ package com.searchevo.miuix
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.Bundle
+import android.view.Choreographer
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -10,6 +12,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.animation.animateContentSize
@@ -109,6 +112,7 @@ import com.searchevo.miuix.data.SuggestionSourceOption
 import com.searchevo.miuix.data.SystemSettingItem
 import com.searchevo.miuix.data.orderedEnabledSearchSections
 import com.searchevo.miuix.data.sortedEngines
+import com.searchevo.miuix.service.EvoAccessibilityService
 import com.searchevo.miuix.ui.resolveFeedback
 import com.searchevo.miuix.ui.HyperGlassHelper
 import com.searchevo.miuix.ui.SearchAppMenu
@@ -135,8 +139,15 @@ import com.searchevo.miuix.ui.components.TaggedEngineResultRow
 import com.searchevo.miuix.ui.components.disableOverlayWindowTransition
 import com.searchevo.miuix.ui.submitSearch
 import com.searchevo.miuix.ui.theme.SearchEvoTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import java.util.concurrent.atomic.AtomicBoolean
 import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.IconButton
@@ -171,6 +182,19 @@ class OverlaySearchActivity : ComponentActivity() {
     private val panelVisibility = MutableTransitionState(false)
     internal var backdropBitmap by mutableStateOf<Bitmap?>(null)
         private set
+    internal var isBackdropCaptureReady: () -> Boolean = {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            isRuntimeShaderSupported() &&
+            EvoAccessibilityService.instance != null
+    }
+    internal var deferredBackdropCapture: suspend () -> Bitmap? = {
+        EvoAccessibilityService.instance?.captureOverlayBackdrop()
+    }
+    internal var shadeSettleDelayMs = 220L
+    private var awaitingBackdropCapture by mutableStateOf(false)
+    private val windowFocused = MutableStateFlow(false)
+    private var backdropCaptureJob: Job? = null
+    private var backdropCaptureGeneration = 0
     private val clipboardTrampolineTemplate = mutableStateOf<String?>(null)
     private var clipboardTrampolineName: String = ""
     private val clipboardDispatched = AtomicBoolean(false)
@@ -178,6 +202,8 @@ class OverlaySearchActivity : ComponentActivity() {
     companion object {
         const val EXTRA_CLIPBOARD_SEARCH_TEMPLATE = "extra_clipboard_search_template"
         const val EXTRA_CLIPBOARD_SEARCH_NAME = "extra_clipboard_search_name"
+        const val EXTRA_BACKDROP_PREATTEMPTED = "extra_backdrop_preattempted"
+        const val EXTRA_WAIT_FOR_SHADE_COLLAPSE = "extra_wait_for_shade_collapse"
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -186,25 +212,106 @@ class OverlaySearchActivity : ComponentActivity() {
         handleIntent(intent)
     }
 
-    private fun handleIntent(intent: Intent?) {
-        val tpl = intent?.getStringExtra(EXTRA_CLIPBOARD_SEARCH_TEMPLATE)?.trim().orEmpty()
+    private fun setSoftInputState(stateFlag: Int) {
         // Change the initial IME state without overriding the manifest's resize policy.
         val flags = window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE.inv()
+        window.setSoftInputMode(flags or stateFlag)
+    }
+
+    private fun cancelDeferredBackdropCapture() {
+        backdropCaptureGeneration++
+        backdropCaptureJob?.cancel()
+        backdropCaptureJob = null
+    }
+
+    private fun revealPanel(captured: Bitmap?) {
+        backdropBitmap = captured
+        panelVisibility.targetState = true
+        awaitingBackdropCapture = false
+        setSoftInputState(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        val tpl = intent?.getStringExtra(EXTRA_CLIPBOARD_SEARCH_TEMPLATE)?.trim().orEmpty()
         if (tpl.isNotEmpty()) {
+            cancelDeferredBackdropCapture()
+            awaitingBackdropCapture = false
             clipboardTrampolineTemplate.value = tpl
             clipboardTrampolineName = intent?.getStringExtra(EXTRA_CLIPBOARD_SEARCH_NAME)?.trim().orEmpty().ifBlank { "搜索" }
             clipboardDispatched.set(false)
             backdropBitmap = null
-            window.setSoftInputMode(flags or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+            setSoftInputState(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         } else {
             clipboardTrampolineTemplate.value = null
             clipboardDispatched.set(false)
             // A second invocation can reverse an unfinished dismissal in this singleInstance window.
-            val reopening = !panelVisibility.targetState && !panelVisibility.isIdle
-            backdropBitmap = HyperGlassHelper.consumePendingOverlayScreenshot() ?: backdropBitmap.takeIf { reopening }
-            panelVisibility.targetState = true
-            window.setSoftInputMode(flags or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+            val panelAlreadyDrawn = panelVisibility.currentState || panelVisibility.targetState || !panelVisibility.isIdle
+            val pending = HyperGlassHelper.consumePendingOverlayScreenshot()
+            val preAttempted = intent?.getBooleanExtra(EXTRA_BACKDROP_PREATTEMPTED, false) == true
+            val waitForShadeCollapse = intent?.getBooleanExtra(EXTRA_WAIT_FOR_SHADE_COLLAPSE, false) == true
+            val glassBlurWanted = SearchEvoApp.instance.settingsStore.currentSnapshot()?.enableGlassBlur ?: true
+            if (pending != null || panelAlreadyDrawn || preAttempted || !glassBlurWanted || !isBackdropCaptureReady()) {
+                cancelDeferredBackdropCapture()
+                revealPanel(pending ?: backdropBitmap.takeIf { panelAlreadyDrawn })
+            } else {
+                startDeferredBackdropCapture(waitForShadeCollapse)
+            }
         }
+    }
+
+    private fun startDeferredBackdropCapture(waitForShadeCollapse: Boolean) {
+        val generation = ++backdropCaptureGeneration
+        backdropCaptureJob?.cancel()
+        backdropBitmap = null
+        awaitingBackdropCapture = true
+        setSoftInputState(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        backdropCaptureJob = lifecycleScope.launch {
+            var captured: Bitmap? = null
+            try {
+                val enableGlassBlur = withTimeoutOrNull(300L) {
+                    SearchEvoApp.instance.settingsStore.settingsFlow.first().enableGlassBlur
+                } ?: (SearchEvoApp.instance.settingsStore.currentSnapshot()?.enableGlassBlur ?: true)
+                if (enableGlassBlur && isBackdropCaptureReady() && awaitCleanFrameForBackdrop(waitForShadeCollapse)) {
+                    captured = deferredBackdropCapture()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                captured = null
+            } finally {
+                if (generation == backdropCaptureGeneration) {
+                    backdropCaptureJob = null
+                    if (!isFinishing && !isDestroyed && clipboardTrampolineTemplate.value == null && awaitingBackdropCapture) {
+                        revealPanel(captured)
+                    } else {
+                        captured?.recycle()
+                    }
+                } else {
+                    captured?.recycle()
+                }
+            }
+        }
+    }
+
+    private suspend fun awaitCleanFrameForBackdrop(waitForShadeCollapse: Boolean): Boolean {
+        val focused = withTimeoutOrNull(1_000L) {
+            if (!hasWindowFocus()) windowFocused.first { it }
+            true
+        } == true
+        if (!focused || isFinishing) return false
+        if (waitForShadeCollapse && shadeSettleDelayMs > 0L) {
+            delay(shadeSettleDelayMs)
+        }
+        if (isFinishing || !hasWindowFocus()) return false
+        withTimeoutOrNull(250L) { awaitNextFrame() }
+        return !isFinishing && hasWindowFocus() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    }
+
+    private suspend fun awaitNextFrame() = suspendCancellableCoroutine<Unit> { cont ->
+        val choreographer = Choreographer.getInstance()
+        val callback = Choreographer.FrameCallback { if (cont.isActive) cont.resume(Unit) }
+        choreographer.postFrameCallback(callback)
+        cont.invokeOnCancellation { choreographer.removeFrameCallback(callback) }
     }
 
     private fun dispatchPendingClipboardSearch() {
@@ -233,6 +340,7 @@ class OverlaySearchActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        windowFocused.value = hasFocus
         if (hasFocus) {
             if (clipboardTrampolineTemplate.value != null) {
                 window.decorView.post { dispatchPendingClipboardSearch() }
@@ -255,6 +363,10 @@ class OverlaySearchActivity : ComponentActivity() {
                     delay(650)
                     dispatchPendingClipboardSearch()
                 }
+                Box(modifier = Modifier.fillMaxSize())
+                return@setContent
+            }
+            if (awaitingBackdropCapture) {
                 Box(modifier = Modifier.fillMaxSize())
                 return@setContent
             }
@@ -425,6 +537,7 @@ class OverlaySearchActivity : ComponentActivity() {
     }
 
     override fun finish() {
+        cancelDeferredBackdropCapture()
         // Android can still draw the finishing window. Don't recompose it with opaque surfaces.
         super.finish()
         disableOverlayWindowTransition()
@@ -436,6 +549,7 @@ class OverlaySearchActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        cancelDeferredBackdropCapture()
         super.onDestroy()
         backdropBitmap = null
     }

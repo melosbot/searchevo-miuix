@@ -126,6 +126,7 @@ class EdgeOverlayService : Service() {
             101,
             Intent(this, OverlaySearchActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra(OverlaySearchActivity.EXTRA_WAIT_FOR_SHADE_COLLAPSE, true)
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )

@@ -36,6 +36,7 @@ class MainTileService : TileService() {
         super.onClick()
         val intent = Intent(this, OverlaySearchActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(OverlaySearchActivity.EXTRA_WAIT_FOR_SHADE_COLLAPSE, true)
         }
         launchFromTile(2001, intent)
     }

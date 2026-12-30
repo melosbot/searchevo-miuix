@@ -195,12 +195,48 @@ class EvoAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Capture one hardware-backed screen frame for Miuix glass sampling without copying to CPU memory.
+     */
+    suspend fun captureOverlayBackdrop(timeoutMs: Long = 220L): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val executor = captureExecutor ?: mainExecutor
+        return withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                runCatching {
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        executor,
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                val hwBuffer = screenshot.hardwareBuffer
+                                val bitmap = try {
+                                    Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                                } finally {
+                                    hwBuffer.close()
+                                }
+                                if (cont.isActive) cont.resume(bitmap) else bitmap?.recycle()
+                            }
+
+                            override fun onFailure(errorCode: Int) {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        },
+                    )
+                }.onFailure {
+                    if (cont.isActive) cont.resume(null)
+                }
+            }
+        }
+    }
+
+    /**
      * Only capture a frame when the Miuix surfaces can sample it. Keeps the immutable HARDWARE
      * bitmap directly to avoid an ~18MB GPU->CPU->GPU round-trip on Android 13+.
      */
     fun captureScreenAndOpenOverlaySearch(delayMs: Long = 24L) {
         val launchIntent = Intent(this, OverlaySearchActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(OverlaySearchActivity.EXTRA_BACKDROP_PREATTEMPTED, true)
         }
         val snap = SearchEvoApp.instance.settingsStore.currentSnapshot()
         val needsScreenshot = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
