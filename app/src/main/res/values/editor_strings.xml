@@ -104,6 +104,13 @@
     <string name="editor_wheel_no_engines">请先在「捷径」中添加搜索引擎</string>
     <string name="editor_wheel_selected">已添加</string>
     <string name="editor_wheel_pick">添加</string>
+    <string name="editor_wheel_center_title">中心球触发</string>
+    <string name="editor_wheel_center_hint">呼出侧边或底角轮盘后，在中心区松手即触发所选项。</string>
+    <string name="editor_wheel_center_pick_header">更换触发项</string>
+    <string name="editor_wheel_center_selected">当前</string>
+    <string name="editor_wheel_center_pick">选择</string>
+    <string name="editor_wheel_center_updated">中心球已设为：%1$s</string>
+    <string name="editor_wheel_center_reset_done">中心球已恢复默认（悬浮快搜）</string>
 
     <string name="editor_icon_title">更换图标</string>
     <string name="editor_icon_gallery">相册选图</string>

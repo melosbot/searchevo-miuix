@@ -10,6 +10,8 @@
 }
 -keep class com.searchevo.miuix.data.IShizukuShellService** { *; }
 -keep class com.searchevo.miuix.data.ShizukuShellUserService { *; }
+-keep class org.lsposed.hiddenapibypass.** { *; }
+-dontwarn org.lsposed.hiddenapibypass.**
 -keepclassmembers enum com.searchevo.miuix.data.* {
     public static **[] values();
     public static ** valueOf(java.lang.String);

@@ -69,6 +69,8 @@ private fun WheelCandidate(
     onPickSlot: (WheelSlotItem, String) -> Unit,
     subtitle: String? = null,
     displayName: String = candidate.label,
+    selectedLabelRes: Int = R.string.editor_wheel_selected,
+    pickLabelRes: Int = R.string.editor_wheel_pick,
     leading: @Composable () -> Unit,
 ) {
     val added = candidate.semanticKey() in existingKeys
@@ -80,7 +82,7 @@ private fun WheelCandidate(
         leading = leading,
         trailing = {
             Text(
-                text = stringResource(if (added) R.string.editor_wheel_selected else R.string.editor_wheel_pick),
+                text = stringResource(if (added) selectedLabelRes else pickLabelRes),
                 style = MiuixTheme.textStyles.body2,
                 color = if (added) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.primary,
                 modifier = if (added) Modifier else Modifier.semantics { contentDescription = addActionDescription },
@@ -103,6 +105,8 @@ internal fun LazyListScope.wheelSlotPickerItems(
     existingKeys: Set<String>,
     addActionDescription: String,
     onPickSlot: (WheelSlotItem, String) -> Unit,
+    selectedLabelRes: Int = R.string.editor_wheel_selected,
+    pickLabelRes: Int = R.string.editor_wheel_pick,
 ) {
     item(key = "${keyPrefix}_tabs", contentType = "picker_tabs") {
         val focus = LocalFocusManager.current
@@ -129,7 +133,10 @@ internal fun LazyListScope.wheelSlotPickerItems(
             val candidate = remember(action) {
                 WheelSlotItem(id = "", label = action.label.trim(), type = WheelSlotType.BUILTIN, action = action)
             }
-            WheelCandidate(candidate, existingKeys, addActionDescription, onPickSlot) {
+            WheelCandidate(
+                candidate, existingKeys, addActionDescription, onPickSlot,
+                selectedLabelRes = selectedLabelRes, pickLabelRes = pickLabelRes,
+            ) {
                 BuiltinActionIconView(action = action, size = 40.dp)
             }
         }
@@ -156,6 +163,7 @@ internal fun LazyListScope.wheelSlotPickerItems(
                     candidate, existingKeys, addActionDescription, onPickSlot,
                     displayName = if (candidate.type == WheelSlotType.APP) engine.name
                     else stringResource(R.string.editor_wheel_engine_added, engine.name),
+                    selectedLabelRes = selectedLabelRes, pickLabelRes = pickLabelRes,
                 ) {
                     AppIconView(
                         packageName = candidate.packageName,
@@ -179,7 +187,11 @@ internal fun LazyListScope.wheelSlotPickerItems(
                 val candidate = remember(app.packageName, app.label) {
                     WheelSlotItem(id = "", label = app.label.trim(), type = WheelSlotType.APP, packageName = app.packageName)
                 }
-                WheelCandidate(candidate, existingKeys, addActionDescription, onPickSlot, subtitle = app.packageName) {
+                WheelCandidate(
+                    candidate, existingKeys, addActionDescription, onPickSlot,
+                    subtitle = app.packageName,
+                    selectedLabelRes = selectedLabelRes, pickLabelRes = pickLabelRes,
+                ) {
                     AppIconView(app.packageName, app.label, size = 40.dp)
                 }
             }
@@ -200,6 +212,7 @@ internal fun LazyListScope.wheelSlotPickerItems(
                     subtitle = if (shortcut.isShellShortcut) {
                         stringResource(R.string.editor_wheel_shortcut_type, shortcut.category)
                     } else shortcut.category,
+                    selectedLabelRes = selectedLabelRes, pickLabelRes = pickLabelRes,
                 ) {
                     ShortcutIconView(shortcut = shortcut, size = 40.dp)
                 }

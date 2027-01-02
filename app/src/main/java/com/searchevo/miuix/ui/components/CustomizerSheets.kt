@@ -4,9 +4,12 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -36,11 +39,14 @@ import com.searchevo.miuix.data.SearchEngine
 import com.searchevo.miuix.data.ShellCustomTabDirective
 import com.searchevo.miuix.data.ShortcutType
 import com.searchevo.miuix.data.WheelSlotItem
+import com.searchevo.miuix.data.semanticKey
+import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.GlassBottomSheet
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.overScrollVertical
 
 @Composable
 fun ShortcutCreatorSheet(
@@ -375,4 +381,124 @@ fun WheelEditorSheet(
             }
         },
     )
+}
+
+@Composable
+fun WheelCenterPickerSheet(
+    show: Boolean,
+    backdrop: Backdrop?,
+    currentSlot: WheelSlotItem,
+    isCustom: Boolean,
+    engines: List<SearchEngine>,
+    allApps: List<InstalledApp>,
+    shortcuts: List<AppShortcutItem>,
+    onDismiss: () -> Unit,
+    onDismissFinished: () -> Unit,
+    onSelectSlot: (WheelSlotItem) -> Unit,
+    onResetDefault: () -> Unit,
+    onShowNotice: (String) -> Unit = {},
+) {
+    val context = LocalContext.current
+    val focus = LocalFocusManager.current
+    var pickTab by rememberSaveable { mutableIntStateOf(0) }
+    val appFilter = rememberTextFieldState()
+    val shortcutFilter = rememberTextFieldState()
+    val listState = rememberLazyListState()
+
+    GlassBottomSheet(
+        show = show,
+        onDismissRequest = onDismiss,
+        onDismissFinished = {
+            if (!show) {
+                pickTab = 0
+                appFilter.setTextAndPlaceCursorAtEnd("")
+                shortcutFilter.setTextAndPlaceCursorAtEnd("")
+                listState.requestScrollToItem(0)
+                onDismissFinished()
+            }
+        },
+        backdrop = backdrop,
+        title = stringResource(R.string.editor_wheel_center_title),
+    ) { innerPadding ->
+        val existing = remember(currentSlot) { setOf(currentSlot.semanticKey()) }
+        val apps = if (pickTab == 2) {
+            rememberFilteredAppsForWheelPicker(allApps, appFilter.text.toString())
+        } else emptyList()
+        val matches = if (pickTab == 3) {
+            rememberFilteredShortcutsForWheelPicker(shortcuts, shortcutFilter.text.toString())
+        } else emptyList()
+        val pickDescription = stringResource(R.string.editor_wheel_center_pick)
+
+        Box(Modifier.editorSheetBody(innerPadding)) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth().overScrollVertical(),
+                overscrollEffect = null,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 16.dp),
+            ) {
+                item(key = "center_hint", contentType = "instructions") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            EditorNote(stringResource(R.string.editor_wheel_center_hint))
+                        }
+                        if (isCustom) {
+                            SheetTextAction(
+                                text = stringResource(R.string.editor_reset),
+                                onClick = {
+                                    focus.clearFocus()
+                                    onResetDefault()
+                                    onShowNotice(context.getString(R.string.editor_wheel_center_reset_done))
+                                },
+                            )
+                        }
+                    }
+                }
+                item(key = "center_current", contentType = "current") {
+                    SheetSelectableRowCard(
+                        title = currentSlot.label,
+                        subtitle = wheelSlotTypeSubtitle(currentSlot),
+                        leading = { WheelSlotIconView(slot = currentSlot, size = 40.dp) },
+                        trailing = {
+                            Text(
+                                text = stringResource(R.string.editor_wheel_center_selected),
+                                style = MiuixTheme.textStyles.body2,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        },
+                    )
+                }
+                item(key = "center_pick_header", contentType = "header") {
+                    SmallTitle(
+                        text = stringResource(R.string.editor_wheel_center_pick_header),
+                        insideMargin = PaddingValues(start = 4.dp, top = 12.dp, end = 4.dp, bottom = 4.dp),
+                    )
+                }
+                wheelSlotPickerItems(
+                    keyPrefix = "wheel_center",
+                    backdrop = backdrop,
+                    selectedTab = pickTab,
+                    onSelectTab = { pickTab = it },
+                    appFilterState = appFilter,
+                    shortcutFilterState = shortcutFilter,
+                    engines = engines,
+                    filteredApps = apps,
+                    filteredShortcuts = matches,
+                    existingKeys = existing,
+                    addActionDescription = pickDescription,
+                    selectedLabelRes = R.string.editor_wheel_center_selected,
+                    pickLabelRes = R.string.editor_wheel_center_pick,
+                    onPickSlot = { slot, displayName ->
+                        focus.clearFocus()
+                        onSelectSlot(slot)
+                        onShowNotice(context.getString(R.string.editor_wheel_center_updated, displayName))
+                    },
+                )
+            }
+        }
+    }
 }

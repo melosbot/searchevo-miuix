@@ -66,7 +66,14 @@ object BackupManager {
             }
 
             // Rewrite local absolute icon paths to portable entry names inside backup JSON
+            val portableCenterSlot = settings.edgeConfig.wheelCenterSlot?.let { slot ->
+                slot.copy(
+                    customIconPath = collectIcon(slot.customIconPath),
+                    children = emptyList(),
+                )
+            }
             val portableSettings = settings.copy(
+                edgeConfig = settings.edgeConfig.copy(wheelCenterSlot = portableCenterSlot),
                 engines = settings.engines.map { it.copy(customIconPath = collectIcon(it.customIconPath)) },
                 shortcuts = settings.shortcuts.map { it.copy(customIconPath = collectIcon(it.customIconPath)) },
                 wheelSlots = settings.wheelSlots.map { slot ->
@@ -220,7 +227,16 @@ object BackupManager {
             return iconMap[name].orEmpty()
         }
 
+        val restoredCenterSlot = parsed.edgeConfig.wheelCenterSlot
+            ?.takeUnless { !it.isShellShortcut && it.uri.isCommandShortcut() }
+            ?.let { slot ->
+                slot.copy(
+                    customIconPath = resolveIcon(slot.customIconPath),
+                    children = emptyList(),
+                )
+            }
         val restored = parsed.copy(
+            edgeConfig = parsed.edgeConfig.copy(wheelCenterSlot = restoredCenterSlot),
             engines = parsed.engines.map { it.copy(customIconPath = resolveIcon(it.customIconPath)) },
             shortcuts = parsed.shortcuts.filterNot { !it.isShellShortcut && it.uri.isCommandShortcut() }
                 .map { it.copy(customIconPath = resolveIcon(it.customIconPath)) },

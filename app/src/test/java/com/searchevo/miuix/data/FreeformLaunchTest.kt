@@ -10,6 +10,7 @@ import android.content.pm.ApplicationInfo
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.Looper
+import android.util.MiuiMultiWindowUtils
 import com.searchevo.miuix.ForegroundFreeformActivity
 import com.searchevo.miuix.SearchEvoApp
 import kotlinx.coroutines.runBlocking
@@ -64,7 +65,10 @@ class FreeformLaunchTest {
     }
 
     @After
-    fun clearRom() { MiuiFreeFormManager.create = null }
+    fun clearRom() {
+        MiuiFreeFormManager.create = null
+        MiuiMultiWindowUtils.reset()
+    }
 
     @Test
     fun `parseForegroundPackageFromDumpsys extracts top app while skipping excluded system and launcher packages`() {
@@ -187,5 +191,77 @@ class FreeformLaunchTest {
         assertEquals(5, request.options.getInt("android.activity.windowingMode"))
         assertFalse(request.options.containsKey("android:activity.launchBounds"))
         assertEquals(1, commands.size)
+    }
+
+    @Test
+    fun `ungated makeActivityOptions bypasses checkAuthority rejection from getActivityOptions`() {
+        val bounds = Rect(174, 273, 1330, 2123)
+        MiuiFreeFormManager.create = { _, _, _, _ -> null }
+        var seenLeft = 0
+        var seenTop = 0
+        MiuiMultiWindowUtils.makeOptions = { _, _, left, top ->
+            seenLeft = left
+            seenTop = top
+            ActivityOptions.makeBasic().apply {
+                ActivityOptions::class.java
+                    .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
+                    .invoke(this, 5)
+                launchBounds = bounds
+            }
+        }
+        val host = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            assertTrue(runBlocking { repo.launchAppInFreeform(pkg, host = host.get()) })
+            assertEquals(MiuiFreeform.POS_AUTO, seenLeft)
+            assertEquals(MiuiFreeform.POS_AUTO, seenTop)
+            assertTrue("should not fall back to shell when makeActivityOptions succeeds", commands.isEmpty())
+            val request = shadowOf(host.get()).nextStartedActivityForResult
+            assertEquals(component, request.intent.component)
+            assertEquals(5, request.options.getInt("android.activity.windowingMode"))
+            assertEquals(bounds, request.options.getParcelable("android:activity.launchBounds", Rect::class.java))
+        } finally {
+            host.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun `static MiuiMultiWindowUtils rect and scale assemble native options when makeActivityOptions is absent`() {
+        val bounds = Rect(174, 273, 1330, 2123)
+        MiuiFreeFormManager.create = { _, _, _, _ -> null }
+        var scaleQueriedForPkg: String? = null
+        MiuiMultiWindowUtils.customRect7 = { _, left, top, landscape, targetPkg, normal, desktop ->
+            assertEquals(Int.MIN_VALUE, left)
+            assertEquals(Int.MIN_VALUE, top)
+            assertFalse(landscape)
+            assertEquals(pkg, targetPkg)
+            assertTrue(normal)
+            assertFalse(desktop)
+            bounds
+        }
+        MiuiMultiWindowUtils.oriScale5 = { _, landscape, normal, desktop, targetPkg ->
+            assertFalse(landscape)
+            assertTrue(normal)
+            assertFalse(desktop)
+            scaleQueriedForPkg = targetPkg
+            0.7f
+        }
+        val host = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            assertTrue(runBlocking { repo.launchAppInFreeform(pkg, host = host.get()) })
+            assertEquals(pkg, scaleQueriedForPkg)
+            assertTrue("should not fall back to shell when native rect assembly succeeds", commands.isEmpty())
+            val request = shadowOf(host.get()).nextStartedActivityForResult
+            assertEquals(5, request.options.getInt("android.activity.windowingMode"))
+            assertEquals(bounds, request.options.getParcelable("android:activity.launchBounds", Rect::class.java))
+        } finally {
+            host.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    fun `fallback rect matches MIUI full-width logical bounds proportion`() {
+        val portrait = MiuiFreeform.rectFor(1156, 2510)
+        assertEquals(Rect(173, 273, 1329, 2122), portrait)
+        assertNull(MiuiFreeform.rectFor(0, 100))
     }
 }

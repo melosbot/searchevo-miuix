@@ -43,21 +43,21 @@
 
     <string name="settings_glass_summary">导航栏、弹窗和浮层的玻璃材质随主题自动调整</string>
     <string name="settings_glass_fallback_summary">当前系统仅支持扇形轮盘的背景模糊</string>
-    <string name="settings_wheel_center_radius_summary">调节普通侧边轮盘的中心快搜区</string>
+    <string name="settings_wheel_center_radius_summary">调节普通侧边轮盘的中心触发区</string>
     <string name="settings_wheel_outer_radius_summary">调节轮盘图标与起始区域的距离</string>
     <string name="settings_wheel_slop_summary">仅影响普通侧边，底角轮盘随滑动距离渐显</string>
     <string name="settings_wheel_transparent_summary">隐藏扇区底托，仅保留悬浮图标</string>
-    <string name="settings_wheel_center_summary">隐藏中心圆球；中心区松手仍可呼出快搜</string>
+    <string name="settings_wheel_center_summary">隐藏中心圆球；中心区松手仍可触发已选动作</string>
     <string name="settings_wheel_submenu_title">长按展开子项</string>
     <string name="settings_wheel_submenu_summary">在带子项的扇区继续按住后展开，松手仍可直接执行原动作</string>
     <string name="settings_wheel_submenu_hold_title">子项展开时长</string>
     <string name="settings_wheel_submenu_hold_summary">按住多久后展开子项，默认 0.6 秒</string>
     <string name="settings_edge_permission_summary">需开启无障碍服务或悬浮窗权限</string>
-    <string name="settings_edge_wheel_summary">滑向扇区直达，带子项扇区长按展开，中心快搜，外侧取消</string>
+    <string name="settings_edge_wheel_summary">滑向扇区直达，带子项扇区长按展开，中心可自定义，外侧取消</string>
     <string name="settings_edge_swipe_summary">按滑动方向或距离执行预设动作</string>
     <string name="settings_edge_corners">底部双角落</string>
     <string name="settings_edge_corners_summary">从左下角或右下角的 L 形区域起滑，左右共用以下尺寸</string>
-    <string name="settings_edge_corner_wheel_summary">从 L 形区域滑到图标，松手执行。未选中图标时，滑动超过 30 dp 且不足 175 dp 可打开快搜</string>
+    <string name="settings_edge_corner_wheel_summary">从 L 形区域滑到图标，松手执行。未选中图标时，滑动超过 30 dp 且不足 175 dp 触发中心球动作</string>
     <string name="settings_corner_horizontal_width">横边宽度</string>
     <string name="settings_corner_horizontal_height">横边高度</string>
     <string name="settings_corner_vertical_width">竖边宽度</string>

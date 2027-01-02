@@ -312,6 +312,8 @@ data class EdgeConfig(
     val wheelSubmenuEnabled: Boolean = true,
     /** Hold duration before expanding level-2 submenu (300..1200ms) */
     val wheelSubmenuHoldMs: Int = DEFAULT_SUBMENU_HOLD_MS,
+    /** Custom action/app/shortcut/engine launched when releasing inside the wheel center zone (null = default Quick Search) */
+    val wheelCenterSlot: WheelSlotItem? = null,
     /** Default 0f = completely invisible on screen */
     val handleAlpha: Float = 0f,
     val previewVisible: Boolean = false,
@@ -325,6 +327,13 @@ data class EdgeConfig(
     val swipeDownAction: EdgeTriggerAction = EdgeTriggerAction.QR_SCAN,
     val cornerAction: EdgeTriggerAction = EdgeTriggerAction.OVERLAY_SEARCH,
 ) {
+    val effectiveWheelCenterSlot: WheelSlotItem
+        get() = wheelCenterSlot ?: DefaultPresets.defaultWheelCenterSlot
+
+    val hasCustomWheelCenterSlot: Boolean
+        get() = wheelCenterSlot != null &&
+            wheelCenterSlot.semanticKey() != DefaultPresets.defaultWheelCenterSlot.semanticKey()
+
     fun normalizedCornerSize() = copy(
         cornerHorizontalWidthDp = cornerHorizontalWidthDp.coerceIn(CORNER_HORIZONTAL_WIDTH_DP),
         cornerHorizontalHeightDp = cornerHorizontalHeightDp.coerceIn(CORNER_HORIZONTAL_HEIGHT_DP),
@@ -521,6 +530,13 @@ object DefaultPresets {
         SearchEngine("jd", "京东", "https://search.jd.com/Search?keyword={query}", "京东"),
         SearchEngine("github", "GitHub", "https://github.com/search?q={query}", "GH"),
         SearchEngine("douban", "豆瓣", "https://www.douban.com/search?q={query}", "豆瓣"),
+    )
+
+    val defaultWheelCenterSlot = WheelSlotItem(
+        id = "wheel_center_default",
+        label = "悬浮快搜",
+        type = WheelSlotType.BUILTIN,
+        action = EdgeTriggerAction.OVERLAY_SEARCH,
     )
 
     val defaultWheelSlots = listOf(

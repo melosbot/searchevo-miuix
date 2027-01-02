@@ -137,6 +137,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)
+    implementation(libs.hiddenapibypass)
 
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)

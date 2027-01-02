@@ -196,9 +196,12 @@ class SettingsStore(private val context: Context) {
             sanitizedOcr
         }
         val normalizedWheelSlots = normalizeWheelSlots(parsed.wheelSlots)
+        val normalizedCenterSlot = parsed.edgeConfig.wheelCenterSlot
+            ?.takeIf { it.semanticKey() != DefaultPresets.defaultWheelCenterSlot.semanticKey() }
+            ?.copy(id = "wheel_center", children = emptyList())
         return parsed.copy(
             engines = normalizedEngines,
-            edgeConfig = parsed.edgeConfig.normalizedCornerSize(),
+            edgeConfig = parsed.edgeConfig.normalizedCornerSize().copy(wheelCenterSlot = normalizedCenterSlot),
             wheelSlots = normalizedWheelSlots,
             sectionOrder = fullOrder,
             pinnedPackages = pinnedOrder.toSet(),

@@ -376,6 +376,7 @@ class EdgeHandleController(
             displayMode = currentWheelDisplayMode,
             transparentOrbs = config.wheelTransparentOrbs,
             hideCenterHub = config.wheelHideCenterHub,
+            centerSlot = config.effectiveWheelCenterSlot,
             glassStyle = lastGlassStyle,
             screenBounds = screenBounds,
             initialIcons = cachedL1,
@@ -727,7 +728,7 @@ class EdgeHandleController(
                                 }
                                 result.zone == PieWheelOverlayView.PiePointerZone.CENTER_QUICK_SEARCH -> {
                                     vibrate(config.hapticFeedback, HapticStrength.STRONG)
-                                    dispatchAction(context, EdgeTriggerAction.OVERLAY_SEARCH)
+                                    dispatchWheelSlot(context, config.effectiveWheelCenterSlot)
                                 }
                                 else -> Unit
                             }

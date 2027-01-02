@@ -67,6 +67,7 @@ import com.searchevo.miuix.service.EdgeOverlayService
 import com.searchevo.miuix.service.EvoAccessibilityService
 import com.searchevo.miuix.ui.components.ReorderModeButton
 import com.searchevo.miuix.ui.components.SmoothReorderColumn
+import com.searchevo.miuix.ui.components.wheelSlotTypeSubtitle
 import top.yukonga.miuix.kmp.anim.folmeSpring
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
@@ -131,6 +132,7 @@ fun SettingsScreen(
     appUsageStatus: AppUsageStatus,
     onOpenUsageAccess: () -> Unit,
     onOpenWheelEditor: () -> Unit,
+    onOpenWheelCenterPicker: () -> Unit = {},
     onUpdateEdge: ((EdgeConfig) -> EdgeConfig) -> Unit,
     onUpdateOcr: ((OcrConfig) -> OcrConfig) -> Unit,
     ocrModelRevision: Int,
@@ -526,6 +528,21 @@ fun SettingsScreen(
                         summary = stringResource(R.string.page_wheel_slots, settings.wheelSlots.size, WheelSlotItem.MAX_WHEEL_SLOTS),
                         onClick = onOpenWheelEditor,
                     )
+                    val centerSlot = edge.effectiveWheelCenterSlot
+                    val centerSummary = if (edge.hasCustomWheelCenterSlot) {
+                        stringResource(
+                            R.string.page_wheel_center_summary,
+                            wheelSlotTypeSubtitle(centerSlot),
+                            centerSlot.label,
+                        )
+                    } else {
+                        stringResource(R.string.page_wheel_center_default)
+                    }
+                    ArrowPreference(
+                        title = stringResource(R.string.page_wheel_center_trigger),
+                        summary = centerSummary,
+                        onClick = onOpenWheelCenterPicker,
+                    )
                     GlassDropdownPreference(
                         items = displayModeLabels,
                         selectedIndex = ItemDisplayMode.entries.indexOf(settings.wheelDisplayMode).coerceAtLeast(0),
@@ -539,7 +556,7 @@ fun SettingsScreen(
                         SmoothSliderPreference(
                             value = edge.wheelCenterZoneDp.toFloat(),
                             onValueCommit = { v -> onUpdateEdge { it.copy(wheelCenterZoneDp = v.roundToInt()) } },
-                            title = "中心快搜区半径",
+                            title = "中心触发区半径",
                             summary = stringResource(R.string.settings_wheel_center_radius_summary),
                             valueText = { "${it.roundToInt()} dp" },
                             valueRange = 48f..116f,

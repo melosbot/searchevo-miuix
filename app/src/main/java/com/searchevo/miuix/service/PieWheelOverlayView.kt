@@ -29,6 +29,8 @@ import android.view.View
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.graphics.toArgb
 import com.searchevo.miuix.SearchEvoApp
+import com.searchevo.miuix.data.DefaultPresets
+import com.searchevo.miuix.data.EdgeTriggerAction
 import com.searchevo.miuix.data.FloatingGlassStyle
 import com.searchevo.miuix.data.IconStorage
 import com.searchevo.miuix.data.ItemDisplayMode
@@ -160,6 +162,7 @@ class PieWheelOverlayView(
     private val displayMode: ItemDisplayMode = ItemDisplayMode.ICON_AND_TEXT,
     private val transparentOrbs: Boolean = false,
     private val hideCenterHub: Boolean = true,
+    private val centerSlot: WheelSlotItem = DefaultPresets.defaultWheelCenterSlot,
     glassStyle: FloatingGlassStyle = FloatingGlassStyle(),
     private val screenBounds: Rect? = null,
     initialIcons: List<Bitmap?>? = null,
@@ -196,6 +199,19 @@ class PieWheelOverlayView(
     private val accentRed = Color.red(accentColor)
     private val accentGreen = Color.green(accentColor)
     private val accentBlue = Color.blue(accentColor)
+    private val isDefaultCenterQuickSearch =
+        centerSlot.type == WheelSlotType.BUILTIN && centerSlot.action == EdgeTriggerAction.OVERLAY_SEARCH
+    private val centerBannerText = if (isDefaultCenterQuickSearch) {
+        "松手呼出快搜 · 滑出扇形取消"
+    } else {
+        "松手触发 ${centerSlot.label.trim().ifEmpty { "快搜" }} · 滑出扇形取消"
+    }
+    private val centerHubLabel = if (isDefaultCenterQuickSearch) {
+        "快搜"
+    } else {
+        val clean = centerSlot.label.trim().ifEmpty { "快搜" }
+        if (clean.length <= 3) clean else "${clean.take(2)}…"
+    }
 
     enum class PiePointerZone {
         CENTER_QUICK_SEARCH,
@@ -990,7 +1006,7 @@ class PieWheelOverlayView(
                 holdVisible && holdSlotIndex == selectedIndex -> "${activeSlot.label} · 继续按住"
                 else -> activeSlot.label
             }
-            PiePointerZone.CENTER_QUICK_SEARCH -> "松手呼出快搜 · 滑出扇形取消"
+            PiePointerZone.CENTER_QUICK_SEARCH -> centerBannerText
             PiePointerZone.CANCEL_OUT_OF_RANGE -> "松手取消"
         }
     }
@@ -1074,7 +1090,7 @@ class PieWheelOverlayView(
             orbTextPaint.alpha = 255
             orbTextPaint.clearShadowLayer()
             val centerText = when (pointerZone) {
-                PiePointerZone.CENTER_QUICK_SEARCH -> "快搜"
+                PiePointerZone.CENTER_QUICK_SEARCH -> centerHubLabel
                 PiePointerZone.CANCEL_OUT_OF_RANGE -> "取消"
                 PiePointerZone.SLOT -> "松手"
             }

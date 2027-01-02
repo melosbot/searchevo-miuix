@@ -46,6 +46,7 @@ import com.searchevo.miuix.ui.components.EngineEditorDialog
 import com.searchevo.miuix.ui.components.IconPickerSheet
 import com.searchevo.miuix.ui.components.ShortcutCreatorSheet
 import com.searchevo.miuix.ui.components.ShortcutEditorDialog
+import com.searchevo.miuix.ui.components.WheelCenterPickerSheet
 import com.searchevo.miuix.ui.components.WheelEditorSheet
 import com.searchevo.miuix.ui.screens.SearchScreen
 import com.searchevo.miuix.ui.screens.SettingsScreen
@@ -537,6 +538,7 @@ fun SearchEvoRoot(
                         }
                     },
                     onOpenWheelEditor = { panel = RootPanel.Wheel },
+                    onOpenWheelCenterPicker = { panel = RootPanel.WheelCenter },
                     onUpdateEdge = viewModel::updateEdgeConfig,
                     onUpdateOcr = viewModel::updateOcrConfig,
                     ocrModelRevision = ocrModelRevision,
@@ -695,19 +697,21 @@ fun SearchEvoRoot(
         )
 
         // Radial Pie Wheel Editor Sheet
+        val sortedEnginesForWheel = remember(settings.engines, settings.pinnedEngineIds, settings.engineUsageCounts) {
+            settings.sortedEngines()
+        }
+        val availableShortcutsForWheel = remember(settings.shortcuts, searchState.allAppsIncludingHidden) {
+            settings.shortcuts.filter { sc ->
+                sc.isShellShortcut || viewModel.repository.isPackageInstalledOrFrozen(sc.packageName)
+            }
+        }
         WheelEditorSheet(
             show = panel == RootPanel.Wheel && !showIconPickerSheet,
             backdrop = activeBackdrop,
             slots = settings.wheelSlots,
-            engines = remember(settings.engines, settings.pinnedEngineIds, settings.engineUsageCounts) {
-                settings.sortedEngines()
-            },
+            engines = sortedEnginesForWheel,
             allApps = searchState.allAppsIncludingHidden,
-            shortcuts = remember(settings.shortcuts, searchState.allAppsIncludingHidden) {
-                settings.shortcuts.filter { sc ->
-                    sc.isShellShortcut || viewModel.repository.isPackageInstalledOrFrozen(sc.packageName)
-                }
-            },
+            shortcuts = availableShortcutsForWheel,
             onDismiss = { closePanel(RootPanel.Wheel) },
             onDismissFinished = { finishExit(RootPanel.Wheel) },
             onAddSlot = viewModel::addWheelSlot,
@@ -723,6 +727,29 @@ fun SearchEvoRoot(
                 pickIcon(RootIconPickTarget.WheelChild(parentId, child.id, child.customIconPath.isNotBlank()))
             },
             onResetDefault = viewModel::resetDefaultWheelSlots,
+            onShowNotice = { msg -> showNotice(msg) },
+        )
+
+        WheelCenterPickerSheet(
+            show = panel == RootPanel.WheelCenter,
+            backdrop = activeBackdrop,
+            currentSlot = settings.edgeConfig.effectiveWheelCenterSlot,
+            isCustom = settings.edgeConfig.hasCustomWheelCenterSlot,
+            engines = sortedEnginesForWheel,
+            allApps = searchState.allAppsIncludingHidden,
+            shortcuts = availableShortcutsForWheel,
+            onDismiss = { closePanel(RootPanel.WheelCenter) },
+            onDismissFinished = { finishExit(RootPanel.WheelCenter) },
+            onSelectSlot = { slot ->
+                if (closePanel(RootPanel.WheelCenter)) {
+                    viewModel.updateEdgeConfig { it.copy(wheelCenterSlot = slot.copy(id = "wheel_center", children = emptyList())) }
+                }
+            },
+            onResetDefault = {
+                if (closePanel(RootPanel.WheelCenter)) {
+                    viewModel.updateEdgeConfig { it.copy(wheelCenterSlot = null) }
+                }
+            },
             onShowNotice = { msg -> showNotice(msg) },
         )
 
@@ -754,7 +781,7 @@ fun SearchEvoRoot(
     }
 }
 
-private enum class RootPanel { AppManager, Engine, Shortcut, CreateShortcut, Wheel, BaiduOcr, XunfeiOcr }
+private enum class RootPanel { AppManager, Engine, Shortcut, CreateShortcut, Wheel, WheelCenter, BaiduOcr, XunfeiOcr }
 
 private class IconRequest(val target: RootIconPickTarget, val key: String)
 

@@ -409,4 +409,22 @@ class EdgeHandleControllerTest {
         assertFalse(controller.hasPendingHoldTimer)
         assertTrue(views.isEmpty())
     }
+
+    @Test
+    fun `custom wheel center slot dispatches configured target on center release`() {
+        val customCenter = WheelSlotItem(
+            id = "wheel_center",
+            label = "主界面",
+            type = WheelSlotType.BUILTIN,
+            action = EdgeTriggerAction.MAIN_APP,
+        )
+        controller.applyConfig(config.copy(wheelCenterSlot = customCenter), slots)
+        val target = handleAt(5, 795)
+        target.touch(MotionEvent.ACTION_DOWN, 5, 795)
+        target.touch(MotionEvent.ACTION_MOVE, 45, 755)
+        assertEquals(PieWheelOverlayView.PiePointerZone.CENTER_QUICK_SEARCH, wheel?.pointerZone)
+        target.touch(MotionEvent.ACTION_UP, 45, 755)
+        assertEquals(MainActivity::class.java.name, shadowOf(app).nextStartedActivity?.component?.className)
+        assertNull(wheel)
+    }
 }

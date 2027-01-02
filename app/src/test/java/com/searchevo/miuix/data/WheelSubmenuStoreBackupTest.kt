@@ -190,4 +190,46 @@ class WheelSubmenuStoreBackupTest {
             backupFile.delete()
         }
     }
+
+    @Test
+    fun `custom wheel center slot normalizes and round-trips through store and backup`() = runBlocking {
+        val store = SettingsStore(app)
+        val customApp = WheelSlotItem(
+            id = "raw_id",
+            label = "自定义应用",
+            type = WheelSlotType.APP,
+            packageName = "com.example.quickapp",
+            children = listOf(
+                WheelSlotItem("unused", "子项", WheelSlotType.BUILTIN, EdgeTriggerAction.MAIN_APP),
+            ),
+        )
+        store.replaceSettings(UserSettings(edgeConfig = EdgeConfig(wheelCenterSlot = customApp)))
+        val saved = store.settingsFlow.first().edgeConfig.wheelCenterSlot
+        assertNotNull(saved)
+        assertEquals("wheel_center", saved!!.id)
+        assertEquals("com.example.quickapp", saved.packageName)
+        assertTrue(saved.children.isEmpty())
+
+        val backupFile = File.createTempFile("center_slot_backup_", ".evoBak", app.cacheDir)
+        try {
+            val uri = Uri.fromFile(backupFile)
+            val exported = BackupManager.exportBackupToUri(app, uri, store.settingsFlow.first())
+            assertTrue(exported.isSuccess)
+            val (summary, restored) = BackupManager.importBackupFromUri(app, uri, UserSettings())
+            assertTrue(summary.success)
+            assertEquals("com.example.quickapp", restored?.edgeConfig?.wheelCenterSlot?.packageName)
+        } finally {
+            backupFile.delete()
+        }
+
+        // Selecting default OVERLAY_SEARCH normalizes back to null (default).
+        store.replaceSettings(
+            UserSettings(
+                edgeConfig = EdgeConfig(
+                    wheelCenterSlot = WheelSlotItem("x", "悬浮快搜", WheelSlotType.BUILTIN, EdgeTriggerAction.OVERLAY_SEARCH),
+                ),
+            ),
+        )
+        assertEquals(null, store.settingsFlow.first().edgeConfig.wheelCenterSlot)
+    }
 }

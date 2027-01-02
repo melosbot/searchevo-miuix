@@ -20,6 +20,9 @@
     <string name="page_edge_dimensions">触发条大小与位置</string>
     <string name="page_edge_corners">底角触发区</string>
     <string name="page_wheel_slots">已用 %1$d/%2$d 个扇区</string>
+    <string name="page_wheel_center_trigger">中心球触发</string>
+    <string name="page_wheel_center_default">悬浮快搜（默认）</string>
+    <string name="page_wheel_center_summary">%1$s · %2$s</string>
     <string name="page_wheel_icons">轮盘图标与子项</string>
     <string name="page_home_apps">首页应用</string>
     <string name="page_app_counts">置顶 %1$d · 隐藏 %2$d</string>
