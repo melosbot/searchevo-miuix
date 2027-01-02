@@ -108,14 +108,13 @@ class FreeformLaunchTest {
             }
         }
         assertTrue(runBlocking { ForegroundFreeformActivity.open(app, pkg) })
-        // Robolectric returns the most recent launch first.
         val relay = shadowOf(app).nextStartedActivityForResult.intent
-        val home = shadowOf(app).nextStartedActivityForResult.intent
-        assertTrue(home.hasCategory(Intent.CATEGORY_HOME))
+        assertNull("should not bounce through Home before launching the relay", shadowOf(app).nextStartedActivityForResult)
         assertEquals(ComponentName(app, ForegroundFreeformActivity::class.java), relay.component)
+        assertTrue(relay.flags and Intent.FLAG_ACTIVITY_NO_ANIMATION != 0)
         assertFalse(app.packageManager.getActivityInfo(relay.component!!, 0).exported)
         assertNull(caller)
-        val controller = Robolectric.buildActivity(ForegroundFreeformActivity::class.java, relay).create()
+        val controller = Robolectric.buildActivity(ForegroundFreeformActivity::class.java, relay).create().start().resume()
         val activity = controller.get()
         try {
             for (i in 1..120) {

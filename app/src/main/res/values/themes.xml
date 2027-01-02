@@ -16,4 +16,8 @@
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowActionBar">false</item>
     </style>
+
+    <style name="Theme.SearchEvoMiuix.Overlay.NoAnim" parent="Theme.SearchEvoMiuix.Overlay">
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

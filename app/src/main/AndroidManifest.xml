@@ -169,7 +169,7 @@
             android:exported="false"
             android:noHistory="true"
             android:taskAffinity=""
-            android:theme="@style/Theme.SearchEvoMiuix.Overlay" />
+            android:theme="@style/Theme.SearchEvoMiuix.Overlay.NoAnim" />
 
         <activity
             android:name=".ConfirmFreezeActivity"
